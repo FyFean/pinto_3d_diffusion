@@ -67,14 +67,14 @@ def main():
 
 
     pde = DiffusionPDE( D=0.1,
-        weight_res=1.838,
-        weight_ic=1304.0,
-        weight_bc=0.0014,
+        weight_res=4.838,
+        weight_ic=9304.0,
+        weight_bc=0.014,
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
         Nt=10,               # number of time steps per trajectory
-        causal=False, # ZA ZACETEK MAMO BREZ CASUAL LOSS
+        causal=True, # ZA ZACETEK MAMO BREZ CASUAL LOSS
         causal_eps=50.0,
         image_shape=image_shape
         )
@@ -107,9 +107,9 @@ def main():
     # plt.show()
 
     # SELECT ONLY ONE EXAMPLE FOR EACH!!
-    train_set = {k: v[:1] for k, v in train_set.items()}
-    val_set   = {k: v[:1] for k, v in val_set.items()}
-    test_set  = {k: v[:1] for k, v in test_set.items()}
+    # train_set = {k: v[:1] for k, v in train_set.items()}
+    # val_set   = {k: v[:1] for k, v in val_set.items()}
+    # test_set  = {k: v[:1] for k, v in test_set.items()}
 
 
 
@@ -129,7 +129,7 @@ def main():
     )
 
     
-    epochs=300
+    epochs=2000
     patience=520
     best_val = np.inf
     epochs_no_improve = 0

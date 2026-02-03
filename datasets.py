@@ -66,6 +66,10 @@ def load_pinto_dataset(dataset_path, split_path):
     val_set   = extract(splits["idx_val"])
     test_set  = extract(splits["idx_test"])
 
+    print("Train indices:", splits["idx_train"])
+    print("Val indices:  ", splits["idx_val"])
+    print("Test indices: ", splits["idx_test"])
+
     return train_set, val_set, test_set
 
 
@@ -226,11 +230,11 @@ def split_pinto_dataset(
     B = batch_np["ic_coords"].shape[0]
 
     # Generate shuffled indices so splitting is random
-    idx = np.arange(B)
-    np.random.shuffle(idx)
+    idx = np.arange(B) # ustvarimo tok indexov kot imamo IC-jev, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    np.random.shuffle(idx) # permutiramo ta seznam 
 
     # Compute splits
-    n_train = int(train_ratio * B)
+    n_train = int(train_ratio * B) # iz tega permutiranga seznama vzamemo 0.7*10=7 training examplov,...
     n_val   = int(val_ratio   * B)
     n_test  = B - n_train - n_val
 
@@ -238,7 +242,7 @@ def split_pinto_dataset(
     idx_val   = idx[n_train:n_train+n_val]
     idx_test  = idx[n_train+n_val:]
 
-    def extract_subset(indices):
+    def extract_subset(indices): # select the train, val in test indices iz batcha
         subset = {}
         for k, v in batch_np.items():
             subset[k] = v[indices]
@@ -273,6 +277,7 @@ def split_pinto_dataset(
 
 
 def main():
+    
     os.makedirs("saved_dataset", exist_ok=True)
 
     # # --- Generate 2d dataset ---
@@ -325,32 +330,32 @@ def main():
     # --- Generate 3D dataset ---
     ######################
 
-    # os.makedirs("saved_dataset", exist_ok=True)
+    os.makedirs("saved_dataset", exist_ok=True)
 
-    # # --- Generate 3D dataset ONCE ---
-    # batch_np = generate_small_dataset_3d(
-    #     batch_size=20,
-    #     H=8,
-    #     W=8,
-    #     D=8,
-    #     T=10
-    # )
+    # --- Generate 3D dataset ONCE ---
+    batch_np = generate_small_dataset_3d(
+        batch_size=20,
+        H=8,
+        W=8,
+        D=8,
+        T=10
+    )
 
-    # # --- Save full dataset ---
-    # np.savez("saved_dataset/full_dataset_3d.npz", **batch_np)
-    # print("✅ Saved full 3D dataset")
+    # --- Save full dataset ---
+    np.savez("saved_dataset/full_dataset_3d.npz", **batch_np)
+    print("✅ Saved full 3D dataset")
 
-    # # --- Split & save indices ---
-    # train_set, val_set, test_set = split_pinto_dataset(
-    #     batch_np,
-    #     train_ratio=0.7,
-    #     val_ratio=0.1,
-    #     test_ratio=0.2,
-    #     save_path="saved_dataset/pinto_split_indices_3d.npz",
-    #     seed=42
-    # )
+    # --- Split & save indices ---
+    train_set, val_set, test_set = split_pinto_dataset(
+        batch_np,
+        train_ratio=0.7,
+        val_ratio=0.1,
+        test_ratio=0.2,
+        save_path="saved_dataset/pinto_split_indices_3d.npz",
+        seed=42
+    )
 
-    # print("✅ Saved dataset splits")
+    print("✅ Saved dataset splits")
 
 
     ### plot 3d ics
@@ -458,6 +463,12 @@ def main():
 
     ax.set_box_aspect((H, W, D))
     plt.show()
+
+
+
+
+
+
 
 
 

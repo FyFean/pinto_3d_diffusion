@@ -1,7 +1,7 @@
 import tensorflow as tf
 from tensorflow.keras import layers, Model
 import numpy as np
-from keras import ops
+
 
 
 # dataset
@@ -19,33 +19,62 @@ def dense_mlp(x, units, name_prefix="mlp", activation="tanh"):
     return x
 
 
-# can stay the same as 2d ker itak gradimo B matriko based on input_dim ki pride notr
+
+### WINDOWS VERSION:
 def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
     """
-    B je gaussian iz katerega samplamo directions ki postanejo random frekvence. Za x,y,t imamo tako da je vsak column matrike B random frekvenca s katero potem pomnožimo vse nase inpute. 
-    1. z = xB,  x(stevilo_koordinat, 3), B(3,16) -> result z(stevilp_koordinat, 16) torej vsak x,y,t je pretvorjen v 16 dimensional vector frekvenc ki so sampled from gaussian
-    2. [ sin(z) , cos(z) ] torej [ (sin(w1), sin(w2),..., sin(w16)) , (cos(w1), cos(w2), ... cos(w16))] plus concat in dobimo result(stevilo_koordinat, 32)
-
     Fourier feature embedding for coordinate tensors (..., input_dim).
     """
-    input_dim = ops.shape(x)[-1]
 
-    # ----- 2) Sample Gaussian matrix B outside of the graph -----
+    input_dim = tf.shape(x)[-1]
+
+    # Sample Gaussian matrix B ONCE
     rng = np.random.default_rng(seed)
-    B_np = rng.normal(scale=scale, size=(int(input_dim), num_frequencies))
+    B_np = rng.normal(scale=scale, size=(int(x.shape[-1]), num_frequencies))
 
-    # Convert to TF constant ONCE (not re-sampled during model builds)
     B = tf.constant(B_np, dtype=tf.float32)
 
-    # ----- 3) Project x into random Fourier space using keras.ops.matmul -----
-    x_proj = ops.matmul(x, B)   # shape (..., num_frequencies)
+    # Project
+    x_proj = tf.matmul(x, B)   # (..., num_frequencies)
 
-    # ----- 4) Compute sin and cos using keras.ops -----
-    sin_term = ops.sin(x_proj)
-    cos_term = ops.cos(x_proj)
+    # Sin / Cos
+    sin_term = tf.sin(x_proj)
+    cos_term = tf.cos(x_proj)
 
-    # ----- 5) Concatenate final embedding -----
-    return ops.concatenate([sin_term, cos_term], axis=-1)
+    # Concatenate
+    return tf.concat([sin_term, cos_term], axis=-1)
+
+
+### MAC VERSION WITH KERAS 3:
+# can stay the same as 2d ker itak gradimo B matriko based on input_dim ki pride notr
+
+# from keras import ops
+# def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
+#     """
+#     B je gaussian iz katerega samplamo directions ki postanejo random frekvence. Za x,y,t imamo tako da je vsak column matrike B random frekvenca s katero potem pomnožimo vse nase inpute. 
+#     1. z = xB,  x(stevilo_koordinat, 3), B(3,16) -> result z(stevilp_koordinat, 16) torej vsak x,y,t je pretvorjen v 16 dimensional vector frekvenc ki so sampled from gaussian
+#     2. [ sin(z) , cos(z) ] torej [ (sin(w1), sin(w2),..., sin(w16)) , (cos(w1), cos(w2), ... cos(w16))] plus concat in dobimo result(stevilo_koordinat, 32)
+
+#     Fourier feature embedding for coordinate tensors (..., input_dim).
+#     """
+#     input_dim = ops.shape(x)[-1]
+
+#     # ----- 2) Sample Gaussian matrix B outside of the graph -----
+#     rng = np.random.default_rng(seed)
+#     B_np = rng.normal(scale=scale, size=(int(input_dim), num_frequencies))
+
+#     # Convert to TF constant ONCE (not re-sampled during model builds)
+#     B = tf.constant(B_np, dtype=tf.float32)
+
+#     # ----- 3) Project x into random Fourier space using keras.ops.matmul -----
+#     x_proj = ops.matmul(x, B)   # shape (..., num_frequencies)
+
+#     # ----- 4) Compute sin and cos using keras.ops -----
+#     sin_term = ops.sin(x_proj)
+#     cos_term = ops.cos(x_proj)
+
+#     # ----- 5) Concatenate final embedding -----
+#     return ops.concatenate([sin_term, cos_term], axis=-1)
 
 
 
