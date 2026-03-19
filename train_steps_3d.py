@@ -16,9 +16,24 @@ class PINTOTrainer:
         bc_coords    = batch["bc_coords"]     # (B, Nb, 4)
 
 
+        # tf.print("\n--- TRAIN STEP DEBUG ---")
+        # tf.print("query_coords shape:", tf.shape(query_coords))
+        # tf.print("ic_coords shape:", tf.shape(ic_coords))
+        # tf.print("bc_coords shape:", tf.shape(bc_coords))
+        # tf.print("Number of sampled query points:", tf.shape(query_coords)[1])
+
+
+
+
+
         B  = tf.shape(query_coords)[0]
         Nq = tf.shape(query_coords)[1]
         Nb = tf.shape(bc_coords)[1]
+
+        # tf.print("\n--- Train Step Diagnostics ---")
+        # tf.print("Batch size (B):", B)
+        # tf.print("Number of query points (Nq):", Nq)
+        # tf.print("Number of boundary points (Nb):", Nb)
 
         coords_all = tf.concat([query_coords, bc_coords], axis=1)  # (B, Nq+Nb, 4)
 
@@ -67,6 +82,20 @@ class PINTOTrainer:
             else:
                 u_bc_x = u_bc_y = u_bc_z = None
 
+
+            # another forward pass for intial conditions prediction [query coords (ic) x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
+            u_ic_pred = self.model([
+                ic_coords[..., 0:1],
+                ic_coords[..., 1:2],
+                ic_coords[..., 2:3],
+                ic_coords[..., 0:1] * 0.0,   # t = 0
+                ic_coords[..., 0:1],
+                ic_coords[..., 1:2],
+                ic_coords[..., 2:3],
+                ic_coords[..., 0:1] * 0.0,
+                ic_values
+            ], training=True)
+
             # -------- physics/residual loss --------
             if self.pde.causal:
                 loss_res = self.pde.causal_residual_loss(
@@ -78,9 +107,11 @@ class PINTOTrainer:
                 )
 
             # -------- initial condition loss --------
-            loss_ic = self.pde.ic_loss(
-                u_interior[:, :ic_coords.shape[1], :], ic_values
-            )
+            # loss_ic = self.pde.ic_loss(
+            #     u_interior[:, :ic_coords.shape[1], :], ic_values
+            # )
+
+            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values)
 
             # -------- boundary condition loss --------
             loss_bc = self.pde.bc_loss(
@@ -177,7 +208,20 @@ class PINTOTrainer:
             else:
                 u_bc_x = u_bc_y = u_bc_z = None
 
-            # -------- losses --------
+            # another forward pass for intial conditions prediction [query coords (ic) x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
+            u_ic_pred = self.model([
+                ic_coords[..., 0:1],
+                ic_coords[..., 1:2],
+                ic_coords[..., 2:3],
+                ic_coords[..., 0:1] * 0.0,   # t = 0
+                ic_coords[..., 0:1],
+                ic_coords[..., 1:2],
+                ic_coords[..., 2:3],
+                ic_coords[..., 0:1] * 0.0,
+                ic_values
+            ], training=True)
+            
+            # -------- losses -------- 
             if self.pde.causal:
                 loss_res = self.pde.causal_residual_loss(
                     u_t_int, u_xx, u_yy, u_zz
@@ -187,10 +231,13 @@ class PINTOTrainer:
                     u_t_int, u_xx, u_yy, u_zz, self.pde.D
                 )
 
-            loss_ic = self.pde.ic_loss(
-                u_interior[:, :ic_coords.shape[1], :],
-                ic_values
-            )
+            # loss_ic = self.pde.ic_loss(
+            #     u_interior[:, :ic_coords.shape[1], :],
+            #     ic_values
+            # )
+
+            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values)
+
 
             loss_bc = self.pde.bc_loss(
                 u_boundary, u_bc_x, u_bc_y, u_bc_z, bc_coords

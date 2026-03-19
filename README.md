@@ -31,6 +31,17 @@ keras version on windows event-horizont: 2.10.0
 
 
 
+5. da pozenes v sshju da ti ne crkne terminal. logga ti v train.log:
+Start-Process powershell -ArgumentList '-NoProfile -Command "cd C:\Users\petra\Desktop\3d_diffusion_github\pinto_2d; python train_diffusion_3d.py *> train.log"' -WindowStyle Hidden
+
+
+ker zdj runnajo v backgroundu jih mors izklopt!!!!! careful with this!:
+- first check keri runnajo:
+Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match "train_diffusion_3d.py"} | Select-Object ProcessId, Name, CommandLine
+
+- nato kill them:
+ Stop-Process -Id 123
+
 -------------------------------------- 3d diffusion --------------------------------------------
 - model_3d, diffusion_3d, train_diffusion_3d, train_steps_3d. run by train_diffusion_3d
 - dataset loader rabi se load_dataset() funkcijo v 3d!!!!
@@ -44,3 +55,10 @@ TODO:
 - how to correctly rescale
 - do i need log scale, check
 - you should scale ic na same scale kt je tvoj ceu sequenece
+
+
+3d volume rendering tools (4d)
+- slicer 3d (lhko allegendly delas s 4d podakti, medical data, ti mors sam exportat v pravem formatu)
+- vpt but only one time sequnce
+- open3d not sure ce ima za voxle al je sam za grid aka mesh
+

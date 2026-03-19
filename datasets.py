@@ -36,7 +36,7 @@ def make_gaussian_ic_3d(H=16, W=16, D=16):
     mux = np.random.uniform(0.2, 0.8)
     muy = np.random.uniform(0.2, 0.8)
     muz = np.random.uniform(0.2, 0.8)
-    sigma = np.random.uniform(0.05, 0.15)
+    sigma = np.random.uniform(0.10, 0.25)
 
     gaussian = np.exp(
         -((xx - mux)**2 + (yy - muy)**2 + (zz - muz)**2)
@@ -277,19 +277,26 @@ def split_pinto_dataset(
 
 
 def main():
+    from mpl_toolkits.mplot3d import Axes3D
+    from matplotlib import cm
+    from matplotlib.colors import Normalize
+    import numpy as np
+    import matplotlib.pyplot as plt
+
+
     
     os.makedirs("saved_dataset", exist_ok=True)
 
-    # # --- Generate 2d dataset ---
+    # --- Generate 2d dataset ---
     # batch_np = generate_small_dataset(
     #     batch_size=20,
-    #     H=8,
-    #     W=8,
+    #     H=32,
+    #     W=32,
     #     T=10
     # )
 
     # # --- Save full dataset ---
-    # np.savez("saved_dataset/full_dataset.npz", **batch_np)
+    # np.savez("saved_dataset/2d_full_dataset_t_do_01_10_timesteps.npz", **batch_np)
     # print("✅ Saved full dataset")
 
     # # --- Split & save indices ---
@@ -298,7 +305,7 @@ def main():
     #     train_ratio=0.7,
     #     val_ratio=0.1,
     #     test_ratio=0.2,
-    #     save_path="saved_dataset/pinto_split_indices.npz",
+    #     save_path="saved_dataset/2d_pinto_split_indices_t_do_01_10_timesteps.npz",
     #     seed=42
     # )
 
@@ -335,14 +342,15 @@ def main():
     # --- Generate 3D dataset ONCE ---
     batch_np = generate_small_dataset_3d(
         batch_size=20,
-        H=8,
-        W=8,
-        D=8,
+        H=16,
+        W=16,
+        D=16,
         T=10
     )
 
     # --- Save full dataset ---
-    np.savez("saved_dataset/full_dataset_3d.npz", **batch_np)
+    import numpy as np
+    np.savez("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz", **batch_np)
     print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
@@ -350,8 +358,7 @@ def main():
         batch_np,
         train_ratio=0.7,
         val_ratio=0.1,
-        test_ratio=0.2,
-        save_path="saved_dataset/pinto_split_indices_3d.npz",
+        test_ratio=0.2, save_path="saved_dataset/3d__16size_pinto_split_indices_t_do_01_10_timesteps.npz",
         seed=42
     )
 
@@ -359,22 +366,86 @@ def main():
 
 
     ### plot 3d ics
-    from mpl_toolkits.mplot3d import Axes3D
-    from matplotlib import cm
-    from matplotlib.colors import Normalize
 
 
     # ---- Load IC ----
-    data = np.load("saved_dataset/full_dataset_3d.npz")
+    data = np.load("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz")
     ic_values = data["ic_values"]   # (B, H*W*D, 1)
+    query_coords = data["query_coords"]   # (B, N_total, 4)
 
-    H = W = D = 8
+
+    H = W = D = 16
     u = ic_values[4].reshape(H, W, D)
 
+
+    print("query_coords shape:", query_coords.shape)
     print("u.min(), u.max():", u.min(), u.max())
 
+    idx = 4
+    t_vals = query_coords[idx, :, 3]   # all time coordinates for this sample
+    t_unique = np.unique(t_vals)
 
-    # ---- Magnitude → alpha (log-scaled) ----
+    print("Unique time values:")
+    print(t_unique)
+
+    print(f"t_min = {t_unique.min():.6f}")
+    print(f"t_max = {t_unique.max():.6f}")
+    print(f"Nt    = {len(t_unique)}")
+
+
+    ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
+   
+
+    data = np.load("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz")
+    ic_values = data["ic_values"]   # (B, H*W*D, 1)
+
+    H = W = D = 16
+    z_slice = D // 2
+
+    # choose which ICs to plot
+    indices = [0, 1, 2, 3, 4, 5,6,7]
+
+    fig, axes = plt.subplots(
+        1, len(indices),
+        figsize=(3 * len(indices), 3)
+    )
+
+    # shared color scale
+    all_vals = []
+    for idx in indices:
+        u_ic = ic_values[idx].reshape(H, W, D)
+        all_vals.append(u_ic[:, :, z_slice])
+
+    vmin = np.min(all_vals)
+    vmax = np.max(all_vals)
+
+    for j, idx in enumerate(indices):
+        u_ic = ic_values[idx].reshape(H, W, D)
+
+        im = axes[j].imshow(
+            u_ic[:, :, z_slice],
+            cmap="viridis",
+            vmin=vmin,
+            vmax=vmax
+        )
+        axes[j].set_title(f"IC #{idx}")
+        axes[j].axis("off")
+
+    fig.colorbar(
+        im,
+        ax=axes.ravel().tolist(),
+        shrink=0.8,
+        label="u value"
+    )
+
+    plt.suptitle(f"Initial Conditions (z = {z_slice})")
+    plt.show()
+
+
+
+
+
+    # ---- 3D GRAPH Magnitude → alpha (log-scaled) ----
     values = np.abs(u)
     print("values.min(), values.max():", values.min(), values.max())
 

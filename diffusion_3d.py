@@ -74,9 +74,18 @@ class DiffusionPDE:
         B = tf.shape(residual_sq)[0]
         N_total = tf.shape(residual_sq)[1]
         Nxyz = N_total // self.Nt
+        
 
         # (B, Nt, Nxyz)
         residual_sq = tf.reshape(residual_sq, [B, self.Nt, Nxyz])
+
+        
+        # tf.print("\n--- Causal Residual Diagnostics ---")
+        # tf.print("Spatial points per time step (Nxyz):", Nxyz)
+        # tf.print("Total interior points (N_total):", N_total)
+        # tf.print("Batch size (B):", B)
+        # tf.print("Total residual evaluation points:", B * N_total)
+        
 
         # mean over space
         res_per_t = tf.reduce_mean(residual_sq, axis=2)  # (B, Nt)
@@ -91,6 +100,12 @@ class DiffusionPDE:
     
     @staticmethod
     def ic_loss(u_pred_ic, u_ic_true):
+        # tf.print("\n--- IC Loss Diagnostics ---")
+        # tf.print("u_pred_ic shape:", tf.shape(u_pred_ic))
+        # tf.print("u_ic_true shape:", tf.shape(u_ic_true))
+        # num_points = tf.size(u_pred_ic)
+        # tf.print("Number of IC points used:", num_points)
+
         return tf.reduce_mean(tf.square(u_pred_ic - u_ic_true))
 
 
@@ -131,6 +146,23 @@ class DiffusionPDE:
         boundary_mask = (
             left | right | front | back | bottom | top
         )  # (B, Nb, 1)
+
+        
+         # -----------------------
+        # PRINT DIAGNOSTICS
+        # -----------------------
+        # B  = tf.shape(bc_coords)[0]
+        # Nb = tf.shape(bc_coords)[1]
+        # tf.print("\n--- BC Loss Diagnostics ---")
+        # tf.print("Batch size (B):", B)
+        # tf.print("Total boundary candidates (Nb):", Nb)
+        # # Count how many actually satisfy mask
+        # num_bc_used = tf.reduce_sum(tf.cast(boundary_mask, tf.int32))
+        # tf.print("Boundary points used after masking:", num_bc_used)
+        # tf.print("Total BC evaluation points:", B * Nb)
+        # tf.print("-----------------------------------\n")
+
+        
 
         # -----------------------
         # Dirichlet BC

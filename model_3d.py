@@ -124,6 +124,9 @@ def build_pinto_model(embed_dim=64,num_heads=2):
     skip = layers.Add(name="skip_connection")([query, attention_out])
     hidden = dense_mlp(skip, [embed_dim], "post_attn_mlp")                    # (B, Q, E)
     output = layers.Dense(1, activation="sigmoid", name='output_u')(hidden)
+    
+
+
 
     model = Model(
         inputs=[x_in, y_in, t_in, xic_in, yic_in, tic_in, uic_in],
@@ -176,9 +179,10 @@ def build_pinto_model_3d(embed_dim=64, num_heads=2):
 
     skip = layers.Add()([query, attn])
     hidden = dense_mlp(skip, [embed_dim], "post_attn_mlp")
-
+    # output = layers.Dense(1, activation="sigmoid", name="u")(hidden) # the sigmoid is back motherfuckersssss!!!! aerakjfgaekrjfgjeakr
     output = layers.Dense(1, name="u")(hidden)  # linear output YOU DONT HAVE SIGMOID RIGHT NOW!!!! PREJ JE BLO. output = layers.Dense(1, activation="sigmoid", name='output_u')(hidden)
-
+    # output = layers.Dense(1, activation="softplus", name="u")(hidden) # SOFTPLUS
+    
     return tf.keras.Model(
         inputs=[
             x_in, y_in, z_in, t_in,

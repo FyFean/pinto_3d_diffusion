@@ -302,7 +302,7 @@ def simple_3d_eval():
     train_set, val_set, test_set = load_pinto_dataset( dataset_path, split_path )
 
     # take the inx-th example of the test set
-    idx = 1
+    idx = 2
     sample = {k: v[idx:idx+1] for k, v in test_set.items()}
 
 
@@ -310,6 +310,8 @@ def simple_3d_eval():
     ic_coords    = tf.convert_to_tensor(sample["ic_coords"])
     ic_values    = tf.convert_to_tensor(sample["ic_values"])
     bc_coords    = tf.convert_to_tensor(sample["bc_coords"])
+
+
 
     model = tf.keras.models.load_model(model_path)
     coords_all = tf.concat([query_coords, bc_coords], axis=1)
@@ -425,7 +427,7 @@ def simple_3d_eval():
     import matplotlib.animation as animation
 
     times = np.linspace(0.0, 0.1, T)   # must match dataset times
-    dt_sub = 1e-4                      # choose stable substep
+    dt_sub = 1e-3                      # choose stable substep
     D_diff = 0.1
 
     u_gt_4d = numerical_diffusion_solver(
@@ -439,8 +441,24 @@ def simple_3d_eval():
     # error array over time
     error_4d = np.abs(u_pred_4d - u_gt_4d)  # (T, H, W, D)
 
+
     vmin = min(u_pred_4d.min(), u_gt_4d.min())
     vmax = max(u_pred_4d.max(), u_gt_4d.max())
+
+    print("min u_pred_4d: ", u_pred_4d.min())
+    print("min u_gt_4d: ", u_gt_4d.min())
+
+    print("max u_pred_4d: ", u_pred_4d.max())
+    print("max u_gt_4d: ", u_gt_4d.max())
+
+    print("vmin: ", vmin)
+    print("vmax ", vmax)
+
+
+
+
+
+
 
     
     fig, axes = plt.subplots(
@@ -457,8 +475,8 @@ def simple_3d_eval():
         im_pred = axes[0, j].imshow(
             u_pred_4d[0, :, :, z],
             cmap="viridis",
-            vmin=vmin,
-            vmax=vmax
+            vmin = vmin,
+            vmax = vmax
         )
         pred_ims.append(im_pred)
 
@@ -466,8 +484,8 @@ def simple_3d_eval():
         im_gt = axes[1, j].imshow(
             u_gt_4d[0, :, :, z],
             cmap="viridis",
-            vmin=vmin,
-            vmax=vmax
+            vmin = vmin,
+            vmax = vmax
         )
         gt_ims.append(im_gt)
 
@@ -524,12 +542,92 @@ def simple_3d_eval():
         fig,
         update,
         frames=T,
-        interval=300,
+        interval=600,
         blit=False
     )
 
     plt.show()
 
+
+    # -----------------------------------
+    # choose slice and row
+    # -----------------------------------
+    t_idx = 0
+    z_idx = 3            # <-- slice you are confused about
+    y_idx = H // 2       # middle row (change if you want)
+
+    # -----------------------------------
+    # extract rows
+    # -----------------------------------
+    pred_row = u_pred_4d[t_idx, y_idx, :, z_idx]
+    gt_row   = u_gt_4d[t_idx, y_idx, :, z_idx]
+    err_row  = np.abs(pred_row - gt_row)
+
+    # -----------------------------------
+    # print nicely
+    # -----------------------------------
+    np.set_printoptions(precision=5, suppress=True)
+
+    print(f"\n=== t = {t_idx}, z = {z_idx}, y = {y_idx} ===")
+    print("Prediction row:")
+    print(pred_row)
+
+    print("\nGround truth row:")
+    print(gt_row)
+
+    print("\nAbsolute error row:")
+    print(err_row)
+
+    print("\nStats:")
+    print(f"Pred min/max: {pred_row.min():.5e}, {pred_row.max():.5e}")
+    print(f"GT   min/max: {gt_row.min():.5e}, {gt_row.max():.5e}")
+    print(f"Err  min/max: {err_row.min():.5e}, {err_row.max():.5e}")
+
+
+    ####### print the entire thing t_idx = 0
+    # t_idx = 0
+    # u_gt_t0   = u_gt_4d[t_idx]
+    # u_pred_t0 = u_pred_4d[t_idx]
+
+    # print("u_gt at t=0:")
+    # np.set_printoptions(precision=20, suppress=False)
+    # print(u_gt_t0)
+
+    # print("\nu_pred at t=0:")
+    # print(u_pred_t0)
+
+    # u = u_gt_4d.numpy() if hasattr(u_gt_4d, "numpy") else u_gt_4d
+
+    # mask = (np.abs(u) > 0) & (np.abs(u) < 1e-18)
+    # count = np.sum(mask)
+
+    # print(f"values with 0 < |u| < 1e-18: {count}")
+    # print(f"fraction: {count / u.size:.3%}")
+
+
+
+
+
+ ####################### MAKE HISTOGRAM OF VLAUES FOR GT AND PRED ####################
+
+    # If these are TF tensors
+    # u_pred = u_pred_4d.numpy() if hasattr(u_pred_4d, "numpy") else u_pred_4d
+    # u_gt   = u_gt_4d.numpy()   if hasattr(u_gt_4d, "numpy")   else u_gt_4d
+
+    # u_pred_flat = u_pred.ravel()
+    # u_gt_flat   = u_gt.ravel()
+
+
+    # plt.figure()
+    # plt.hist(u_gt_flat, bins=100, alpha=0.6, label="u_gt", density=True)
+    # plt.hist(u_pred_flat, bins=100, alpha=0.6, label="u_pred", density=True)
+
+    # plt.axvline(0.0, linestyle="--", linewidth=1)
+    # plt.legend()
+    # plt.xlabel("value")
+    # plt.ylabel("density")
+    # plt.title("Histogram of u values")
+    # plt.show()
 
 
 
@@ -538,164 +636,164 @@ def simple_3d_eval():
  
  ####################### MAKE A 3D STATIC PLOT OF PREDICTED THEN OF THE IC ####################
 
-    from mpl_toolkits.mplot3d import Axes3D
+    # from mpl_toolkits.mplot3d import Axes3D
 
-    # -----------------------------------
-    # choose time slice
-    # -----------------------------------
-    t_idx = 0   # change this to inspect other times
+    # # -----------------------------------
+    # # choose time slice
+    # # -----------------------------------
+    # t_idx = 0   # change this to inspect other times
 
-    # -----------------------------------
-    # extract coordinates
-    # -----------------------------------
-    coords = query_coords[0].numpy()   # (Nq, 4)
+    # # -----------------------------------
+    # # extract coordinates
+    # # -----------------------------------
+    # coords = query_coords[0].numpy()   # (Nq, 4)
 
-    x_all = coords[:, 0]
-    y_all = coords[:, 1]
-    z_all = coords[:, 2]
-    t_all = coords[:, 3]
+    # x_all = coords[:, 0]
+    # y_all = coords[:, 1]
+    # z_all = coords[:, 2]
+    # t_all = coords[:, 3]
 
-    t_unique = np.unique(t_all)
-    assert len(t_unique) == T
+    # t_unique = np.unique(t_all)
+    # assert len(t_unique) == T
 
-    # -----------------------------------
-    # reshape predictions
-    # -----------------------------------
-    u_flat = u_pred.reshape(T, -1)   # (T, 512)
+    # # -----------------------------------
+    # # reshape predictions
+    # # -----------------------------------
+    # u_flat = u_pred.reshape(T, -1)   # (T, 512)
 
-    # -----------------------------------
-    # select spatial points at chosen time
-    # -----------------------------------
-    t_val = t_unique[t_idx]
-    time_mask = np.isclose(t_all, t_val)
+    # # -----------------------------------
+    # # select spatial points at chosen time
+    # # -----------------------------------
+    # t_val = t_unique[t_idx]
+    # time_mask = np.isclose(t_all, t_val)
 
-    x0 = x_all[time_mask]
-    y0 = y_all[time_mask]
-    z0 = z_all[time_mask]
+    # x0 = x_all[time_mask]
+    # y0 = y_all[time_mask]
+    # z0 = z_all[time_mask]
 
-    # -----------------------------------
-    # log-scaled magnitude
-    # -----------------------------------
-    u = np.abs(u_flat[t_idx])   # (512,)
+    # # -----------------------------------
+    # # log-scaled magnitude
+    # # -----------------------------------
+    # u = np.abs(u_flat[t_idx])   # (512,)
 
-    log_u = np.log10(u + 1e-30)
-    log_u = (log_u - log_u.min()) / (log_u.max() - log_u.min())
-    log_u = np.clip(log_u, 0.05, 1.0)
+    # log_u = np.log10(u + 1e-30)
+    # log_u = (log_u - log_u.min()) / (log_u.max() - log_u.min())
+    # log_u = np.clip(log_u, 0.05, 1.0)
 
-    # -----------------------------------
-    # optional masking (static)
-    # -----------------------------------
-    mask = log_u > 0.1
+    # # -----------------------------------
+    # # optional masking (static)
+    # # -----------------------------------
+    # mask = log_u > 0.1
 
-    x = x0[mask]
-    y = y0[mask]
-    z = z0[mask]
-    log_u = log_u[mask]
+    # x = x0[mask]
+    # y = y0[mask]
+    # z = z0[mask]
+    # log_u = log_u[mask]
 
-    # -----------------------------------
-    # size scaling
-    # -----------------------------------
-    s_min = 10
-    s_max = 300
-    sizes = s_min + (s_max - s_min) * log_u
+    # # -----------------------------------
+    # # size scaling
+    # # -----------------------------------
+    # s_min = 10
+    # s_max = 300
+    # sizes = s_min + (s_max - s_min) * log_u
 
-    # -----------------------------------
-    # plot
-    # -----------------------------------
-    fig = plt.figure(figsize=(6, 6))
-    ax = fig.add_subplot(111, projection="3d")
+    # # -----------------------------------
+    # # plot
+    # # -----------------------------------
+    # fig = plt.figure(figsize=(6, 6))
+    # ax = fig.add_subplot(111, projection="3d")
 
-    sc = ax.scatter(
-        x, y, z,
-        c=log_u,
-        s=sizes,
-        cmap="inferno",
-        alpha=0.9,
-    )
+    # sc = ax.scatter(
+    #     x, y, z,
+    #     c=log_u,
+    #     s=sizes,
+    #     cmap="inferno",
+    #     alpha=0.9,
+    # )
 
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    ax.set_zlabel("z")
-    ax.set_title(f"3D PINN magnitude (t = {t_idx})")
+    # ax.set_xlabel("x")
+    # ax.set_ylabel("y")
+    # ax.set_zlabel("z")
+    # ax.set_title(f"3D PINN magnitude (t = {t_idx})")
 
-    plt.show()
+    # plt.show()
 
 
 
-    ############################### PLOT 3D IC ##############################
-    from mpl_toolkits.mplot3d import Axes3D
+    # ############################### PLOT 3D IC ##############################
+    # from mpl_toolkits.mplot3d import Axes3D
 
-    # -----------------------------------
-    # load dataset
-    # -----------------------------------
-    data = np.load("saved_dataset/full_dataset_3d.npz")
+    # # -----------------------------------
+    # # load dataset
+    # # -----------------------------------
+    # data = np.load("saved_dataset/full_dataset_3d.npz")
 
-    ic_values = data["ic_values"]   # (B, H*W*D, 1)
+    # ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
-    H = W = D = 8
+    # H = W = D = 8
 
-    # choose which training sample to inspect
-    b = 0
+    # # choose which training sample to inspect
+    # b = 0
 
-    u_ic = ic_values[b].reshape(H, W, D)
+    # u_ic = ic_values[b].reshape(H, W, D)
 
-    # -----------------------------------
-    # build coordinates
-    # -----------------------------------
-    x, y, z = np.indices((H, W, D))
+    # # -----------------------------------
+    # # build coordinates
+    # # -----------------------------------
+    # x, y, z = np.indices((H, W, D))
 
-    x = x.flatten()
-    y = y.flatten()
-    z = z.flatten()
+    # x = x.flatten()
+    # y = y.flatten()
+    # z = z.flatten()
 
-    u = np.abs(u_ic.flatten())
+    # u = np.abs(u_ic.flatten())
 
-    # -----------------------------------
-    # log scaling (same as before)
-    # -----------------------------------
-    log_u = np.log10(u + 1e-30)
-    log_u = (log_u - log_u.min()) / (log_u.max() - log_u.min())
-    log_u = np.clip(log_u, 0.05, 1.0)
+    # # -----------------------------------
+    # # log scaling (same as before)
+    # # -----------------------------------
+    # log_u = np.log10(u + 1e-30)
+    # log_u = (log_u - log_u.min()) / (log_u.max() - log_u.min())
+    # log_u = np.clip(log_u, 0.05, 1.0)
 
-    # -----------------------------------
-    # optional masking
-    # -----------------------------------
-    mask = log_u > 0.1
+    # # -----------------------------------
+    # # optional masking
+    # # -----------------------------------
+    # mask = log_u > 0.1
 
-    x = x[mask]
-    y = y[mask]
-    z = z[mask]
-    log_u = log_u[mask]
+    # x = x[mask]
+    # y = y[mask]
+    # z = z[mask]
+    # log_u = log_u[mask]
 
-    # -----------------------------------
-    # size scaling
-    # -----------------------------------
-    s_min = 10
-    s_max = 300
-    sizes = s_min + (s_max - s_min) * log_u
+    # # -----------------------------------
+    # # size scaling
+    # # -----------------------------------
+    # s_min = 10
+    # s_max = 300
+    # sizes = s_min + (s_max - s_min) * log_u
 
-    # -----------------------------------
-    # plot
-    # -----------------------------------
-    fig = plt.figure(figsize=(6, 6))
-    ax = fig.add_subplot(111, projection="3d")
+    # # -----------------------------------
+    # # plot
+    # # -----------------------------------
+    # fig = plt.figure(figsize=(6, 6))
+    # ax = fig.add_subplot(111, projection="3d")
 
-    ax.scatter(
-        x, y, z,
-        c=log_u,
-        s=sizes,
-        cmap="inferno",
-        alpha=0.9,
-    )
+    # ax.scatter(
+    #     x, y, z,
+    #     c=log_u,
+    #     s=sizes,
+    #     cmap="inferno",
+    #     alpha=0.9,
+    # )
 
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    ax.set_zlabel("z")
-    ax.set_title(f"Initial Condition (sample {b})")
+    # ax.set_xlabel("x")
+    # ax.set_ylabel("y")
+    # ax.set_zlabel("z")
+    # ax.set_title(f"Initial Condition (sample {b})")
 
-    ax.set_box_aspect((H, W, D))
+    # ax.set_box_aspect((H, W, D))
 
-    plt.show()
+    # plt.show()
 
 
 
@@ -761,143 +859,143 @@ def simple_3d_eval():
 
 
     #
-    # ------------------------- ------------------------- -------------------------
+    ###############################################################################
     # plot 3d plot with animation allegedly
-    # ------------------------- ------------------------- -------------------------
-    from mpl_toolkits.mplot3d import Axes3D
-    import matplotlib.animation as animation
+    # ##############################################################################
+#     from mpl_toolkits.mplot3d import Axes3D
+#     import matplotlib.animation as animation
 
 
-    # -----------------------------------
-# extract coordinates (single sample)
-# -----------------------------------
-    coords = query_coords[0].numpy()   # (Nq, 4)
+#     # -----------------------------------
+# # extract coordinates (single sample)
+# # -----------------------------------
+#     coords = query_coords[0].numpy()   # (Nq, 4)
 
-    x_all = coords[:, 0]
-    y_all = coords[:, 1]
-    z_all = coords[:, 2]
-    t_all = coords[:, 3]
+#     x_all = coords[:, 0]
+#     y_all = coords[:, 1]
+#     z_all = coords[:, 2]
+#     t_all = coords[:, 3]
 
-    # unique sorted time values
-    t_unique = np.unique(t_all)
-    assert len(t_unique) == T
+#     # unique sorted time values
+#     t_unique = np.unique(t_all)
+#     assert len(t_unique) == T
 
-    # -----------------------------------
-    # reshape predictions
-    # -----------------------------------
-    u_flat = u_pred.reshape(T, -1)  # (T, 512)
+#     # -----------------------------------
+#     # reshape predictions
+#     # -----------------------------------
+#     u_flat = u_pred.reshape(T, -1)  # (T, 512)
 
-    # -----------------------------------
-    # build SPATIAL mask from max over time
-    # -----------------------------------
-    u_abs_max = np.max(np.abs(u_flat), axis=0)   # (512,)
+#     # -----------------------------------
+#     # build SPATIAL mask from max over time
+#     # -----------------------------------
+#     u_abs_max = np.max(np.abs(u_flat), axis=0)   # (512,)
 
-    log_vals = np.log10(u_abs_max + 1e-30)
-    log_norm = (log_vals - log_vals.min()) / (
-        log_vals.max() - log_vals.min()
-    )
+#     log_vals = np.log10(u_abs_max + 1e-30)
+#     log_norm = (log_vals - log_vals.min()) / (
+#         log_vals.max() - log_vals.min()
+#     )
 
-    spatial_mask = log_norm > 0.1    # (512,)
+#     spatial_mask = log_norm > 0.1    # (512,)
 
-    # -----------------------------------
-    # extract coordinates at ONE time slice
-    # -----------------------------------
-    t0 = t_unique[0]
-    time_mask = np.isclose(t_all, t0)
+#     # -----------------------------------
+#     # extract coordinates at ONE time slice
+#     # -----------------------------------
+#     t0 = t_unique[0]
+#     time_mask = np.isclose(t_all, t0)
 
-    x0 = x_all[time_mask]
-    y0 = y_all[time_mask]
-    z0 = z_all[time_mask]
+#     x0 = x_all[time_mask]
+#     y0 = y_all[time_mask]
+#     z0 = z_all[time_mask]
 
-    # sanity check
-    assert x0.shape[0] == spatial_mask.shape[0], \
-        "Spatial size mismatch — check grid ordering"
+#     # sanity check
+#     assert x0.shape[0] == spatial_mask.shape[0], \
+#         "Spatial size mismatch — check grid ordering"
 
-    # -----------------------------------
-    # apply spatial mask
-    # -----------------------------------
-    x = x0[spatial_mask]
-    y = y0[spatial_mask]
-    z = z0[spatial_mask]
+#     # -----------------------------------
+#     # apply spatial mask
+#     # -----------------------------------
+#     x = x0[spatial_mask]
+#     y = y0[spatial_mask]
+#     z = z0[spatial_mask]
 
-    u_flat = u_flat[:, spatial_mask]   # (T, N_visible)
+#     u_flat = u_flat[:, spatial_mask]   # (T, N_visible)
 
-    # -----------------------------------
-    # optional downsampling
-    # -----------------------------------
-    # max_points = 3000
-    # if x.shape[0] > max_points:
-    #     idx = np.random.choice(x.shape[0], max_points, replace=False)
-    #     x = x[idx]
-    #     y = y[idx]
-    #     z = z[idx]
-    #     u_flat = u_flat[:, idx]
+#     # -----------------------------------
+#     # optional downsampling
+#     # -----------------------------------
+#     # max_points = 3000
+#     # if x.shape[0] > max_points:
+#     #     idx = np.random.choice(x.shape[0], max_points, replace=False)
+#     #     x = x[idx]
+#     #     y = y[idx]
+#     #     z = z[idx]
+#     #     u_flat = u_flat[:, idx]
 
-    # -----------------------------------
-    # size scaling
-    # -----------------------------------
-    s_min = 10
-    s_max = 300
+#     # -----------------------------------
+#     # size scaling
+#     # -----------------------------------
+#     s_min = 10
+#     s_max = 300
 
-    # -----------------------------------
-    # create figure
-    # -----------------------------------
-    fig = plt.figure(figsize=(6, 6))
-    ax = fig.add_subplot(111, projection="3d")
+#     # -----------------------------------
+#     # create figure
+#     # -----------------------------------
+#     fig = plt.figure(figsize=(6, 6))
+#     ax = fig.add_subplot(111, projection="3d")
 
-    # initial frame
-    u0 = np.abs(u_flat[0])
-    log0 = np.log10(u0 + 1e-30)
-    log0 = (log0 - log_vals.min()) / (log_vals.max() - log_vals.min())
-    log0 = np.clip(log0, 0.05, 1.0)
+#     # initial frame
+#     u0 = np.abs(u_flat[0])
+#     log0 = np.log10(u0 + 1e-30)
+#     log0 = (log0 - log_vals.min()) / (log_vals.max() - log_vals.min())
+#     log0 = np.clip(log0, 0.05, 1.0)
 
-    sizes0 = s_min + (s_max - s_min) * log0
+#     sizes0 = s_min + (s_max - s_min) * log0
 
-    sc = ax.scatter(
-        x, y, z,
-        c=log0,
-        s=sizes0,
-        cmap="inferno",
-        alpha=0.9,
-    )
+#     sc = ax.scatter(
+#         x, y, z,
+#         c=log0,
+#         s=sizes0,
+#         cmap="inferno",
+#         alpha=0.9,
+#     )
 
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    ax.set_zlabel("z")
-    ax.set_title("3D PINN magnitude (t = 0)")
+#     ax.set_xlabel("x")
+#     ax.set_ylabel("y")
+#     ax.set_zlabel("z")
+#     ax.set_title("3D PINN magnitude (t = 0)")
 
-    # -----------------------------------
-    # animation update
-    # -----------------------------------
-    def update(t):
-        u = np.abs(u_flat[t])
+#     # -----------------------------------
+#     # animation update
+#     # -----------------------------------
+#     def update(t):
+#         u = np.abs(u_flat[t])
 
-        log_u = np.log10(u + 1e-30)
-        log_u = (log_u - log_vals.min()) / (log_vals.max() - log_vals.min())
-        log_u = np.clip(log_u, 0.05, 1.0)
+#         log_u = np.log10(u + 1e-30)
+#         log_u = (log_u - log_vals.min()) / (log_vals.max() - log_vals.min())
+#         log_u = np.clip(log_u, 0.05, 1.0)
 
-        sizes = s_min + (s_max - s_min) * log_u
+#         sizes = s_min + (s_max - s_min) * log_u
 
-        sc.set_array(log_u)
-        sc.set_sizes(sizes)
+#         sc.set_array(log_u)
+#         sc.set_sizes(sizes)
 
-        ax.set_title(f"3D PINN magnitude (t = {t})")
-        return sc,
+#         ax.set_title(f"3D PINN magnitude (t = {t})")
+#         return sc,
 
-    # -----------------------------------
-    # animate
-    # -----------------------------------
-    ani = animation.FuncAnimation(
-        fig,
-        update,
-        frames=T,
-        interval=300,
-        blit=False,
-    )
-    print("x:", x.shape)
-    print("u_flat:", u_flat.shape)
+#     # -----------------------------------
+#     # animate
+#     # -----------------------------------
+#     ani = animation.FuncAnimation(
+#         fig,
+#         update,
+#         frames=T,
+#         interval=300,
+#         blit=False,
+#     )
+#     print("x:", x.shape)
+#     print("u_flat:", u_flat.shape)
 
-    plt.show()
+#     plt.show()
 
 
 

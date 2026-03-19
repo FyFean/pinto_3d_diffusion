@@ -1,38 +1,12 @@
 import tensorflow as tf
 from tensorflow.keras import layers, Model
 import numpy as np
-from keras import ops
 
 
 def dense_mlp(x, units, name_prefix="mlp", activation="tanh"):
     for i, u in enumerate(units):
         x = layers.Dense(u, activation=activation, name=f"{name_prefix}_dense_{i+1}")(x)
     return x
-
-
-# def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
-#     """
-#     B je gaussian iz katerega samplamo directions ki postanejo random frekvence. Za x,y,t imamo tako da je vsak column matrike B random frekvenca s katero potem pomnožimo vse nase inpute. 
-#     1. z = xB,  x(stevilo_koordinat, 3), B(3,16) -> result z(stevilp_koordinat, 16) torej vsak x,y,t je pretvorjen v 16 dimensional vector frekvenc ki so sampled from gaussian
-#     2. [ sin(z) , cos(z) ] torej [ (sin(w1), sin(w2),..., sin(w16)) , (cos(w1), cos(w2), ... cos(w16))] plus concat in dobimo result(stevilo_koordinat, 32)
-
-#     Fourier feature embedding for coordinate tensors (..., input_dim).
-#     """
-#     input_dim = x.shape[-1]
-
-#     # Sample Gaussian matrix B ONCE (Python side)
-#     rng = np.random.default_rng(seed)
-#     B_np = rng.normal(scale=scale, size=(int(input_dim), num_frequencies))
-#     B = tf.constant(B_np, dtype=tf.float32)
-
-#     # Project coordinates
-#     x_proj = tf.linalg.matmul(x, B)   # (..., num_frequencies)
-
-#     # Fourier features
-#     sin_term = tf.sin(x_proj)
-#     cos_term = tf.cos(x_proj)
-
-#     return tf.concat([sin_term, cos_term], axis=-1)
 
 
 def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
@@ -43,24 +17,49 @@ def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
 
     Fourier feature embedding for coordinate tensors (..., input_dim).
     """
-    input_dim = ops.shape(x)[-1]
+    input_dim = x.shape[-1]
 
-    # ----- 2) Sample Gaussian matrix B outside of the graph -----
+    # Sample Gaussian matrix B ONCE (Python side)
     rng = np.random.default_rng(seed)
     B_np = rng.normal(scale=scale, size=(int(input_dim), num_frequencies))
-
-    # Convert to TF constant ONCE (not re-sampled during model builds)
     B = tf.constant(B_np, dtype=tf.float32)
 
-    # ----- 3) Project x into random Fourier space using keras.ops.matmul -----
-    x_proj = ops.matmul(x, B)   # shape (..., num_frequencies)
+    # Project coordinates
+    x_proj = tf.linalg.matmul(x, B)   # (..., num_frequencies)
 
-    # ----- 4) Compute sin and cos using keras.ops -----
-    sin_term = ops.sin(x_proj)
-    cos_term = ops.cos(x_proj)
+    # Fourier features
+    sin_term = tf.sin(x_proj)
+    cos_term = tf.cos(x_proj)
 
-    # ----- 5) Concatenate final embedding -----
-    return ops.concatenate([sin_term, cos_term], axis=-1)
+    return tf.concat([sin_term, cos_term], axis=-1)
+
+
+# def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
+#     """
+#     B je gaussian iz katerega samplamo directions ki postanejo random frekvence. Za x,y,t imamo tako da je vsak column matrike B random frekvenca s katero potem pomnožimo vse nase inpute. 
+#     1. z = xB,  x(stevilo_koordinat, 3), B(3,16) -> result z(stevilp_koordinat, 16) torej vsak x,y,t je pretvorjen v 16 dimensional vector frekvenc ki so sampled from gaussian
+#     2. [ sin(z) , cos(z) ] torej [ (sin(w1), sin(w2),..., sin(w16)) , (cos(w1), cos(w2), ... cos(w16))] plus concat in dobimo result(stevilo_koordinat, 32)
+
+#     Fourier feature embedding for coordinate tensors (..., input_dim).
+#     """
+#     input_dim = ops.shape(x)[-1]
+
+#     # ----- 2) Sample Gaussian matrix B outside of the graph -----
+#     rng = np.random.default_rng(seed)
+#     B_np = rng.normal(scale=scale, size=(int(input_dim), num_frequencies))
+
+#     # Convert to TF constant ONCE (not re-sampled during model builds)
+#     B = tf.constant(B_np, dtype=tf.float32)
+
+#     # ----- 3) Project x into random Fourier space using keras.ops.matmul -----
+#     x_proj = ops.matmul(x, B)   # shape (..., num_frequencies)
+
+#     # ----- 4) Compute sin and cos using keras.ops -----
+#     sin_term = ops.sin(x_proj)
+#     cos_term = ops.cos(x_proj)
+
+#     # ----- 5) Concatenate final embedding -----
+#     return ops.concatenate([sin_term, cos_term], axis=-1)
 
 
 

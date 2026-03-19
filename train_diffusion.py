@@ -85,8 +85,8 @@ def main():
 
 
     train_set, val_set, test_set = load_pinto_dataset(
-    "saved_dataset/full_dataset.npz",
-    "saved_dataset/pinto_split_indices.npz"
+    "saved_dataset/2d_full_dataset_t_do_01_10_timesteps.npz",
+    "saved_dataset/2d_pinto_split_indices_t_do_01_10_timesteps.npz"
     )
 
     # PLOT SOME INITIAL CONDITIONS FROM TRAIN SET
@@ -142,30 +142,65 @@ def main():
         epoch_start = time.time()
 
         # =======================
-        #  TRAINING EPOCH
+        # TRAINING
         # =======================
-        train_metrics = trainer.train_step(train_set)
-        train_loss = float(train_metrics["loss"])
+        train_losses = []
+        train_res_losses = []
+        train_ic_losses = []
+        train_bc_losses = []
+
+        B_train = train_set["query_coords"].shape[0]
+
+        for b in range(B_train):
+
+            # ---- Extract ONE PDE sample (batch size = 1)
+            batch = {
+                k: tf.convert_to_tensor(v[b:b+1])
+                for k, v in train_set.items()
+            }
+
+            metrics = trainer.train_step(batch)
+
+            train_losses.append(float(metrics["loss"]))
+            train_res_losses.append(float(metrics["loss_res"]))
+            train_ic_losses.append(float(metrics["loss_ic"]))
+            train_bc_losses.append(float(metrics["loss_bc"]))
+
+        train_loss = np.mean(train_losses)
         train_history.append(train_loss)
 
         # =======================
-        #  VALIDATION EPOCH
+        # VALIDATION
         # =======================
-        val_metrics = trainer.val_step(val_set)
-        val_loss = float(val_metrics["loss"])
+        val_losses = []
+        B_val = val_set["query_coords"].shape[0]
+
+        for b in range(B_val):
+            batch = {
+                k: tf.convert_to_tensor(v[b:b+1])
+                for k, v in val_set.items()
+            }
+
+            metrics = trainer.val_step(batch)
+            val_losses.append(float(metrics["loss"]))
+
+        val_loss = np.mean(val_losses)
         val_history.append(val_loss)
 
-        # Print occasional summaries
-        epoch_end = time.time()
-        epoch_time = epoch_end - epoch_start
+        # =======================
+        # PRINT SUMMARY
+        # =======================
+        epoch_time = time.time() - epoch_start
 
         if epoch % 10 == 0 or epoch == 1:
             print(
-                f"Epoch {epoch:4d} | "
+                f"\nEpoch {epoch:4d} | "
                 f"train={train_loss:.6f} | "
+                f"res={np.mean(train_res_losses):.6f} | "
+                f"ic={np.mean(train_ic_losses):.6f} | "
+                f"bc={np.mean(train_bc_losses):.6f} | "
                 f"val={val_loss:.6f} | "
-                f"res={float(train_metrics['loss_res']):.4f}"
-                f" epoch time: {epoch_time:.2f}"
+                f"time={epoch_time:.2f}s"
             )
 
         # =======================
@@ -176,19 +211,19 @@ def main():
             epochs_no_improve = 0
 
             if ckpt_manager:
-                ckpt_path = ckpt_manager.save()
-                # print(f"💾 Saved checkpoint: {ckpt_path}")
+                ckpt_manager.save()
         else:
             epochs_no_improve += 1
             if epochs_no_improve >= patience:
                 print(f"\n🛑 Early stopping at epoch {epoch}")
                 break
-            
+
     print("\n✅ TRAINING COMPLETE YASS BITCH!\n")
+
     total_time = time.time() - start_time
     print(f"\n Total training time: {total_time/60:.2f} minutes ({total_time:.1f} sec)")
     
-    ime_modela = "moja_rita"
+    ime_modela = "delete_me_2d"
     final_model_dir = os.path.join("saved_models", ime_modela + ".keras")
     os.makedirs("saved_models", exist_ok=True)
 

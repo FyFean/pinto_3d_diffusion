@@ -44,7 +44,6 @@ class PINTOTrainer:
                 ic_values,
             ], training=True)  # (B, Nq+Nb, 1)
 
-
             # split into interior + boundary
             u_interior = u_all[:, :Nq, :]
             u_boundary = u_all[:, Nq:, :]
@@ -79,7 +78,7 @@ class PINTOTrainer:
                 loss_res = self.pde.residual_loss(u_t_int, u_xx, u_yy, self.pde.D)
 
             # -------- initial condition loss --------
-            loss_ic   = self.pde.ic_loss(u_interior[:, :ic_coords.shape[1], :], ic_values)
+            loss_ic   = self.pde.ic_loss(u_interior[:, :ic_coords.shape[1], :], ic_values) # the first Nic of u_interior coords correspond to t=0 IC grid.
             
             # -------- boundary condition loss --------
             loss_bc   = self.pde.bc_loss(u_boundary, u_bc_x, u_bc_y, bc_coords)
@@ -173,7 +172,7 @@ class PINTOTrainer:
             else:
                 loss_res = self.pde.residual_loss(u_t_int, u_xx, u_yy, self.pde.D)
 
-            loss_ic = self.pde.ic_loss(u_interior[:, :ic_coords.shape[1], :], ic_values)
+            loss_ic = self.pde.ic_loss(u_interior[:, :ic_coords.shape[1], :], ic_values) # the first Nic of u_interior coords correspond to t=0 IC grid.
             loss_bc = self.pde.bc_loss(u_boundary, u_bc_x, u_bc_y, bc_coords)
 
             total_loss = (

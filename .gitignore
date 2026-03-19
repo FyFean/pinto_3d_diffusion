@@ -1,3 +1,6 @@
 checkpoints/
 saved_dataset/
 saved_models/
+numpy_data/
+checkpoints/
+slicer_frames*/
