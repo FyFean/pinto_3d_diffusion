@@ -158,7 +158,7 @@ def generate_small_dataset_3d(batch_size=5, H=16, W=16, D=16, T=10):
     ic_coords = ic_coords.reshape(-1, 4)  # (H*W*D, 4)
 
     # --- Query coords for all time steps ---
-    ts = np.linspace(0, 0.1, T)
+    ts = np.linspace(0, 1.0, T)
     query_list = []
 
     for t in ts:
@@ -345,12 +345,12 @@ def main():
         H=16,
         W=16,
         D=16,
-        T=10
+        T=100
     )
 
     # --- Save full dataset ---
     import numpy as np
-    np.savez("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz", **batch_np)
+    np.savez("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz", **batch_np)
     print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
@@ -358,7 +358,7 @@ def main():
         batch_np,
         train_ratio=0.7,
         val_ratio=0.1,
-        test_ratio=0.2, save_path="saved_dataset/3d__16size_pinto_split_indices_t_do_01_10_timesteps.npz",
+        test_ratio=0.2, save_path="saved_dataset/16x16x16_pinto_split_indices_t_do_1_100_timesteps.npz",
         seed=42
     )
 
@@ -369,7 +369,7 @@ def main():
 
 
     # ---- Load IC ----
-    data = np.load("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz")
+    data = np.load("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz")
     ic_values = data["ic_values"]   # (B, H*W*D, 1)
     query_coords = data["query_coords"]   # (B, N_total, 4)
 
@@ -396,10 +396,9 @@ def main():
     ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
    
 
-    data = np.load("saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz")
+    data = np.load("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz")
     ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
-    H = W = D = 16
     z_slice = D // 2
 
     # choose which ICs to plot
