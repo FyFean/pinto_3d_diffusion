@@ -4,3 +4,4 @@ saved_models/
 numpy_data/
 checkpoints/
 slicer_frames*/
+napari_export

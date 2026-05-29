@@ -16,27 +16,32 @@ class PINTOTrainer:
         bc_coords    = batch["bc_coords"]     # (B, Nb, 4)
 
 
-        # tf.print("\n--- TRAIN STEP DEBUG ---")
-        # tf.print("query_coords shape:", tf.shape(query_coords))
-        # tf.print("ic_coords shape:", tf.shape(ic_coords))
-        # tf.print("bc_coords shape:", tf.shape(bc_coords))
-        # tf.print("Number of sampled query points:", tf.shape(query_coords)[1])
-
 
 
 
 
         B  = tf.shape(query_coords)[0]
         Nq = tf.shape(query_coords)[1]
+        Nic = tf.shape(ic_coords)[1]
         Nb = tf.shape(bc_coords)[1]
 
-        # tf.print("\n--- Train Step Diagnostics ---")
-        # tf.print("Batch size (B):", B)
-        # tf.print("Number of query points (Nq):", Nq)
-        # tf.print("Number of boundary points (Nb):", Nb)
 
-        coords_all = tf.concat([query_coords, bc_coords], axis=1)  # (B, Nq+Nb, 4)
 
+        N_BC_subsamples = 512   # try 128, 256, 512, 1024
+        N_IC_subsamples = 1024
+
+        # BOUNDARY COORDS SUBSAMPLING
+        bc_idx = tf.random.shuffle(tf.range(Nb))[:N_BC_subsamples]
+        bc_coords_sub = tf.gather(bc_coords, bc_idx, axis=1)
+
+        coords_all = tf.concat([query_coords, bc_coords_sub], axis=1)  # (B, Nq+Nb_subsampled, 4)
+        
+        # tf.print("query_coords shape:", tf.shape(query_coords))
+        # tf.print("bc_coords full shape:", tf.shape(bc_coords))
+        # tf.print("bc_coords subsampled shape:", tf.shape(bc_coords_sub))
+        # tf.print("coords_all shape:", tf.shape(coords_all))
+        # tf.print("concatinated coords_all shape:", tf.shape(coords_all))
+        
         with tf.GradientTape(persistent=True) as tape:
             tape.watch(coords_all)
 
@@ -74,7 +79,7 @@ class PINTOTrainer:
             u_yy = tape.gradient(u_y_int, coords_all)[..., 1:2][:, :Nq, :]
             u_zz = tape.gradient(u_z_int, coords_all)[..., 2:3][:, :Nq, :]
 
-            # boundary-only derivatives (only if Neumann BC)
+            # BC derivatives correspond to bc_coords_sub now, boundary-only derivatives (only if Neumann BC)
             if self.pde.bc_type == "neumann":
                 u_bc_x = u_x[:, Nq:, :]
                 u_bc_y = u_y[:, Nq:, :]
@@ -82,19 +87,50 @@ class PINTOTrainer:
             else:
                 u_bc_x = u_bc_y = u_bc_z = None
 
+            ######  SUBSAMPLING OF IC FOR IC LOSS + IC REAL VALUES SUBSAMPLED KO RACUNAS MSE ######
+            # [0, 1, 2, 3, ..., 16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
+            spatial_idx = tf.random.shuffle(tf.range(Nic))[:N_IC_subsamples]
+            
+            ic_coords_sub = tf.gather(ic_coords, spatial_idx, axis=1)
+            ic_values_sub = tf.gather(ic_values, spatial_idx, axis=1) # za MSE racunanje 
 
-            # another forward pass for intial conditions prediction [query coords (ic) x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
+            # another forward pass for intial conditions prediction because theyre not subsampled oziroma zdj bojo [query coords subsampled ic x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
             u_ic_pred = self.model([
-                ic_coords[..., 0:1],
-                ic_coords[..., 1:2],
-                ic_coords[..., 2:3],
-                ic_coords[..., 0:1] * 0.0,   # t = 0
-                ic_coords[..., 0:1],
-                ic_coords[..., 1:2],
-                ic_coords[..., 2:3],
-                ic_coords[..., 0:1] * 0.0,
-                ic_values
+                ic_coords_sub[..., 0:1], #x_ic
+                ic_coords_sub[..., 1:2], #y_ic
+                ic_coords_sub[..., 2:3], #z_ic
+                ic_coords_sub[..., 3:4], #t_ic # TUKI ZDJ NI * 0 KER BI ZE MOGL BIT ANYWAY BAJE HOPEFULLY OH GOD
+                ic_coords[..., 0:1],       # x_ic (full)
+                ic_coords[..., 1:2],       # y_ic (full)
+                ic_coords[..., 2:3],       # z_ic (full)
+                ic_coords[..., 3:4],       # t_ic (full)
+                ic_values                  # ic values (full)
             ], training=True)
+
+
+
+            # tf.print("\n--- TRAIN STEP DEBUG ---")
+            # tf.print("query_coords shape:", tf.shape(query_coords))
+            # tf.print("coords all shape:", tf.shape(coords_all))
+            # tf.print("ic_coords shape:", tf.shape(ic_coords))
+            # tf.print("bc_coords shape:", tf.shape(bc_coords))
+            # tf.print("Number of sampled query points:", tf.shape(query_coords)[1])
+            # tf.print("subsampled prediction shape:", tf.shape(u_ic_pred))
+            # tf.print("subsampled MSE GT shape:", tf.shape(ic_values_sub))
+
+
+           
+            # u_ic_pred = self.model([
+            #     ic_coords[..., 0:1],
+            #     ic_coords[..., 1:2],
+            #     ic_coords[..., 2:3],
+            #     ic_coords[..., 0:1] * 0.0,   # t = 0
+            #     ic_coords[..., 0:1],
+            #     ic_coords[..., 1:2],
+            #     ic_coords[..., 2:3],
+            #     ic_coords[..., 0:1] * 0.0,
+            #     ic_values
+            # ], training=True)
 
             # -------- physics/residual loss --------
             if self.pde.causal:
@@ -110,15 +146,17 @@ class PINTOTrainer:
             # loss_ic = self.pde.ic_loss(
             #     u_interior[:, :ic_coords.shape[1], :], ic_values
             # )
+            # tf.print("u_ic_pred shape:", tf.shape(u_ic_pred))
+            # tf.print("ic_values_sub shape:", tf.shape(ic_values_sub))
 
-            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values)
+            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values_sub)
 
             # -------- boundary condition loss --------
             loss_bc = self.pde.bc_loss(
-                u_boundary, u_bc_x, u_bc_y, u_bc_z, bc_coords
+                u_boundary, u_bc_x, u_bc_y, u_bc_z, bc_coords_sub
             )
 
-            total_loss = (
+            total_loss = ( 
                 self.pde.weight_res * loss_res +
                 self.pde.weight_ic  * loss_ic  +
                 self.pde.weight_bc  * loss_bc
@@ -158,8 +196,16 @@ class PINTOTrainer:
         Nq = tf.shape(query_coords)[1]
         Nb = tf.shape(bc_coords)[1]
 
-        # -------- CONCAT interior + boundary --------
-        coords_all = tf.concat([query_coords, bc_coords], axis=1)  # (B, Nq+Nb, 4)
+        N_BC_subsamples = 512   # try 128, 256, 512, 1024
+        N_IC_subsamples = 1024
+
+        # BOUNDARY COORDS SUBSAMPLING
+        bc_idx = tf.random.shuffle(tf.range(Nb))[:N_BC_subsamples]
+        bc_coords_sub = tf.gather(bc_coords, bc_idx, axis=1)
+
+        # -------- CONCAT interior subsampled + boundary subsampled --------
+        coords_all = tf.concat([query_coords, bc_coords_sub], axis=1)  # (B, Nq+Nb_subsampled, 4)
+        # coords_all = tf.concat([query_coords, bc_coords], axis=1)  # (B, Nq+Nb, 4)
 
         with tf.GradientTape(persistent=True) as tape:
             tape.watch(coords_all)
@@ -208,18 +254,53 @@ class PINTOTrainer:
             else:
                 u_bc_x = u_bc_y = u_bc_z = None
 
+            
+            ######  SUBSAMPLING OF IC FOR IC LOSS + IC REAL VALUES SUBSAMPLED KO RACUNAS MSE ######
             # another forward pass for intial conditions prediction [query coords (ic) x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
+            N_ic = tf.shape(ic_coords)[1]
+            # [0, 1, 2, 3, ..., 16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
+            spatial_idx = tf.random.shuffle(tf.range(N_ic))[:N_IC_subsamples]
+            
+            ic_coords_sub = tf.gather(ic_coords, spatial_idx, axis=1)
+            ic_values_sub = tf.gather(ic_values, spatial_idx, axis=1) # za MSE racunanje 
+
+            # another forward pass for intial conditions prediction because theyre not subsampled oziroma zdj bojo [query coords subsampled ic x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
             u_ic_pred = self.model([
-                ic_coords[..., 0:1],
-                ic_coords[..., 1:2],
-                ic_coords[..., 2:3],
-                ic_coords[..., 0:1] * 0.0,   # t = 0
-                ic_coords[..., 0:1],
-                ic_coords[..., 1:2],
-                ic_coords[..., 2:3],
-                ic_coords[..., 0:1] * 0.0,
-                ic_values
+                ic_coords_sub[..., 0:1], #x_ic
+                ic_coords_sub[..., 1:2], #y_ic
+                ic_coords_sub[..., 2:3], #z_ic
+                ic_coords_sub[..., 3:4], #t_ic # TUKI ZDJ NI * 0 KER BI ZE MOGL BIT ANYWAY BAJE HOPEFULLY OH GOD
+                ic_coords[..., 0:1],       # x_ic (full)
+                ic_coords[..., 1:2],       # y_ic (full)
+                ic_coords[..., 2:3],       # z_ic (full)
+                ic_coords[..., 3:4],       # t_ic (full)
+                ic_values                  # ic values (full)
             ], training=True)
+
+            
+            # tf.print("\n--- TRAIN STEP DEBUG ---")
+            # tf.print("query_coords shape:", tf.shape(query_coords))
+            # tf.print("coords all shape:", tf.shape(coords_all))
+            # tf.print("u_all shape:", tf.shape(u_all))
+            # tf.print("ic_coords shape:", tf.shape(ic_coords))
+            # tf.print("bc_coords shape:", tf.shape(bc_coords))
+            # tf.print("Number of sampled query points:", tf.shape(query_coords)[1])
+            # tf.print("subsampled prediction shape:", tf.shape(u_ic_pred))
+            # tf.print("subsampled MSE GT shape:", tf.shape(ic_values_sub))
+
+
+            
+            # u_ic_pred = self.model([
+            #     ic_coords[..., 0:1],
+            #     ic_coords[..., 1:2],
+            #     ic_coords[..., 2:3],
+            #     ic_coords[..., 0:1] * 0.0,   # t = 0
+            #     ic_coords[..., 0:1],
+            #     ic_coords[..., 1:2],
+            #     ic_coords[..., 2:3],
+            #     ic_coords[..., 0:1] * 0.0,
+            #     ic_values
+            # ], training=True)
             
             # -------- losses -------- 
             if self.pde.causal:
@@ -236,11 +317,11 @@ class PINTOTrainer:
             #     ic_values
             # )
 
-            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values)
+            loss_ic = self.pde.ic_loss(u_ic_pred, ic_values_sub)
 
 
             loss_bc = self.pde.bc_loss(
-                u_boundary, u_bc_x, u_bc_y, u_bc_z, bc_coords
+                u_boundary, u_bc_x, u_bc_y, u_bc_z, bc_coords_sub
             )
 
             total_loss = (

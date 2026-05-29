@@ -62,7 +62,7 @@ def debug_print_batch(batch_np, batch_tf, name="Batch Debug"):
 
 
 def main():
-    image_shape = (16, 16, 16)
+    image_shape = (32, 32, 32)
 
     # makke model
     model = build_pinto_model_3d(embed_dim=32, num_heads=2)
@@ -70,7 +70,8 @@ def main():
     # naternirani hyperparamters weightsi za 2d: w_res=1.838213  w_ic=1304.170288  w_bc=0.001453 | epoch time: 0.14
     # chat gpt suggestion za 3d weights based on neki ratios:         weight_res=3.5, weight_ic=2600.0, weight_bc=0.0006,
 
-    pde = DiffusionPDE( D=0.1,
+    pde = DiffusionPDE( 
+        D=0.1,
         weight_res=3.5,
         weight_ic=2600.0,
         weight_bc=0.0006,
@@ -78,20 +79,20 @@ def main():
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
         Nt=10,               # number of time steps per trajectory
-        causal=False, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT 
-        causal_eps=100.0,
+        causal=True, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
+        causal_eps=40.0,
         image_shape=image_shape
         )
     
     trainer = PINTOTrainer(model, optimizer, pde)
 
-    dataset_name =  "saved_dataset/3d_16size_full_dataset_t_do_01_10_timesteps.npz"
-    split_name = "saved_dataset/3d__16size_pinto_split_indices_t_do_01_10_timesteps.npz"
+    dataset_name =  "saved_dataset/32x32x32_full_dataset_t_do_01_10_timesteps.npz"
+    split_name = "saved_dataset/32x32x32_pinto_split_indices_t_do_01_10_timesteps.npz"
 
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "subsampling_16_on_20_examples_aaaa"
+    ime_modela = "32x32x32_20_ic_casual"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:
@@ -179,7 +180,7 @@ def main():
     epochs_no_improve = 0
     min_delta=1e-5
 
-    N_sample_xyz = 10  # number of interior query points to sample THE VOLUME
+    N_sample_xyz = 1  # number of interior query points to sample THE VOLUME
 
     # -----------------------------
     # Run metadata / experiment info
@@ -252,19 +253,23 @@ def main():
             # batch["query_coords"] = tf.gather(
             #     query_coords, idx, axis=1
             # )
-
+            
 
 
             # SUBSAMPLING: SAMPLAMO SAMO CEZ VOLUMEN, NOT CEZ TIME STEPS
             query_coords = batch["query_coords"]   # (1, Nq, 4)
             T = pde.Nt
             H, W, Z = pde.H, pde.W, pde.Z
-            Nxyz = H * W * Z
+            Nxyz = H * W * Z 
             # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
             spatial_idx = tf.random.shuffle(tf.range(Nxyz))[:N_sample_xyz]
+            
+            # tf.print("Spatial indices (shuffled):", spatial_idx)
+            # tf.print("Spatial indices (shuffled):", spatial_idx.shape)
+
             # build indices across all timesteps
             idx_list = []
-            for t in range(T):
+            for t in range(T): # mores jih stackat po time blocksih po vrsti ce ne casual weighing ne dela
                 idx_list.append(spatial_idx + t * Nxyz) # vzamemo random generated spatial_idx in ga premaknemo za timestep*16*16*16 torej loopamo cez timestepse in za vsak timestep vzamemo isti spatial_idx 
 
             idx = tf.concat(idx_list, axis=0)
@@ -272,8 +277,16 @@ def main():
             # gather those points
             batch["query_coords"] = tf.gather(query_coords, idx, axis=1)
 
+
+            
+
+
+
             # print("selected indices", idx.numpy())
             # print("Subsampled query coords shape:", batch["query_coords"].shape)
+            # tf.print("train_step query_coords shape:", tf.shape(batch["query_coords"]))
+            # tf.print("train_step ic_coords shape:", tf.shape(batch["ic_coords"]))
+            # tf.print("train_step ic_values shape:", tf.shape(batch["ic_values"]))
             # print("Subsampled query coords:", batch["query_coords"].numpy())
 
 

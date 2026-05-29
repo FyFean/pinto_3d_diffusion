@@ -285,7 +285,7 @@ def main():
 
 
     
-    os.makedirs("saved_dataset", exist_ok=True)
+    # os.makedirs("saved_dataset", exist_ok=True)
 
     # --- Generate 2d dataset ---
     # batch_np = generate_small_dataset(
@@ -337,40 +337,42 @@ def main():
     # --- Generate 3D dataset ---
     ######################
 
-    os.makedirs("saved_dataset", exist_ok=True)
+    # os.makedirs("saved_dataset", exist_ok=True)
 
-    # --- Generate 3D dataset ONCE ---
-    batch_np = generate_small_dataset_3d(
-        batch_size=20,
-        H=16,
-        W=16,
-        D=16,
-        T=100
-    )
+    # # --- Generate 3D dataset ONCE ---
+    # batch_np = generate_small_dataset_3d(
+    #     batch_size=20,
+    #     H=16,
+    #     W=16,
+    #     D=16,
+    #     T=100
+    # )
 
-    # --- Save full dataset ---
-    import numpy as np
-    np.savez("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz", **batch_np)
-    print("✅ Saved full 3D dataset")
+    # # --- Save full dataset ---
+    # import numpy as np
+    # np.savez("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz", **batch_np)
+    # print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
-    train_set, val_set, test_set = split_pinto_dataset(
-        batch_np,
-        train_ratio=0.7,
-        val_ratio=0.1,
-        test_ratio=0.2, save_path="saved_dataset/16x16x16_pinto_split_indices_t_do_1_100_timesteps.npz",
-        seed=42
-    )
+    # train_set, val_set, test_set = split_pinto_dataset(
+    #     batch_np,
+    #     train_ratio=0.7,
+    #     val_ratio=0.1,
+    #     test_ratio=0.2, save_path="saved_dataset/pinto_split_indices_3d_moja_rita_3d_time_do_05_50_timesteps.npz",
+    #     seed=42
+    # )
 
-    print("✅ Saved dataset splits")
+    # print("✅ Saved dataset splits")
 
 
     ### plot 3d ics
 
 
     # ---- Load IC ----
-    data = np.load("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz")
+    data = np.load("saved_dataset/full_dataset_3d_moja_rita_3d_time_do_05_50_timesteps.npz")
     ic_values = data["ic_values"]   # (B, H*W*D, 1)
+
+    print("ic_values shape:", ic_values.shape)
     query_coords = data["query_coords"]   # (B, N_total, 4)
 
 
@@ -396,7 +398,7 @@ def main():
     ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
    
 
-    data = np.load("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz")
+    data = np.load("saved_dataset/full_dataset_3d_moja_rita_3d_time_do_05_50_timesteps.npz")
     ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
     z_slice = D // 2

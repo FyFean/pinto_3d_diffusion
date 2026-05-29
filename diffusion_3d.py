@@ -68,7 +68,7 @@ class DiffusionPDE:
         u_t, u_xx, u_yy, u_zz: (B, N_total, 1)
         """
 
-        residual = u_t - self.D * (u_xx + u_yy + u_zz)
+        residual = u_t - self.D * (u_xx + u_yy + u_zz) 
         residual_sq = tf.square(residual)
 
         B = tf.shape(residual_sq)[0]
@@ -77,7 +77,7 @@ class DiffusionPDE:
         
 
         # (B, Nt, Nxyz)
-        residual_sq = tf.reshape(residual_sq, [B, self.Nt, Nxyz])
+        residual_sq = tf.reshape(residual_sq, [B, self.Nt, Nxyz]) # ker mamo prej (B, N_total, 1) shape, zdaj reshapamo v (B, N_time_steps, N_spatial_points)
 
         
         # tf.print("\n--- Causal Residual Diagnostics ---")
@@ -85,15 +85,18 @@ class DiffusionPDE:
         # tf.print("Total interior points (N_total):", N_total)
         # tf.print("Batch size (B):", B)
         # tf.print("Total residual evaluation points:", B * N_total)
+        # tf.print("Residual shape after reshape!!!!!!!", tf.shape(residual_sq))
         
 
-        # mean over space
+        # mean over spatial points (axis=2) gives (B, Nt), u get average squared residual per time step
         res_per_t = tf.reduce_mean(residual_sq, axis=2)  # (B, Nt)
 
-        # causal weighting
+        # causal weighting, izracunaj cumsum of squared residuals up to each time step (brez current one) 
         cumsum = tf.cumsum(res_per_t, axis=1, exclusive=True)
+        #if earlier time steps already have large error, then later time steps get smaller weight (casual weighing)
         weights = tf.exp(-self.causal_eps * cumsum)
 
+        #final avg loss
         return tf.reduce_mean(weights * res_per_t)
 
 
