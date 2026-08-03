@@ -73,12 +73,12 @@ def main():
     pde = DiffusionPDE( 
         D=0.1,
         weight_res=3.5,
-        weight_ic=2600.0,
+        weight_ic=3000.0,
         weight_bc=0.0006,
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
-        Nt=10,               # number of time steps per trajectory
+        Nt=40,               # number of time steps per trajectory
         causal=True, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
         causal_eps=40.0,
         image_shape=image_shape
@@ -86,13 +86,13 @@ def main():
     
     trainer = PINTOTrainer(model, optimizer, pde)
 
-    dataset_name =  "saved_dataset/32x32x32_full_dataset_t_do_01_10_timesteps.npz"
-    split_name = "saved_dataset/32x32x32_pinto_split_indices_t_do_01_10_timesteps.npz"
+    dataset_name =  "saved_dataset/32x32x32_dataset_t_do_04_40_timesteps.npz"
+    split_name = "saved_dataset/32x32x32_dataset_t_do_04_40_timesteps_splits.npz"
 
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_20_ic_casual"
+    ime_modela = "32x32x32_dataset_t_do_04_40_timesteps"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:
@@ -175,7 +175,7 @@ def main():
 
     
     epochs=3000
-    patience=1000
+    patience=300
     best_val = np.inf
     epochs_no_improve = 0
     min_delta=1e-5
@@ -225,6 +225,7 @@ def main():
 
     train_history = []
     val_history = []
+    best_ckpt_path = None
 
     B_train = train_set["query_coords"].shape[0]
 
@@ -296,7 +297,9 @@ def main():
         train_loss = sum(epoch_loss) / len(epoch_loss)
         train_history.append(train_loss)
 
-        # VALIDATION
+
+
+        # VALIDATION (batch size = 1 PDE, gremo cez vse IC-je selected za validation)
         B_val = val_set["query_coords"].shape[0]
         val_loss_list = []
 
@@ -319,8 +322,8 @@ def main():
             T = pde.Nt
             H, W, Z = pde.H, pde.W, pde.Z
             Nxyz = H * W * Z
-            # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
-            spatial_idx = tf.random.shuffle(tf.range(Nxyz))[:N_sample_xyz]
+            # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16], WE DONT SHUFFLE THEM LIKE IN TRAINING LOOP AMPAK OHRANJAMO ISTE INDEXE EVERY EPOCH
+            spatial_idx = tf.range(Nxyz)[:N_sample_xyz]
             # build indices across all timesteps
             idx_list = []
             for t in range(T):
@@ -349,6 +352,7 @@ def main():
                 f"time={epoch_end - epoch_start:.2f}s"
             )
 
+        # save every 50th epoch ampak v ckpt_path, the best model is saved v best_ckpt_path v early stopping delu
         if epoch % 50 == 0:
             ckpt_path = ckpt_manager.save()
             print(f"Saved checkpoint: {ckpt_path}")
@@ -356,29 +360,35 @@ def main():
         # =======================
         # EARLY STOPPING + CKPT
         # =======================
-        # if val_loss < best_val - min_delta:
-        #     best_val = val_loss
-        #     epochs_no_improve = 0
+        if val_loss < best_val - min_delta:
+            best_val = val_loss
+            epochs_no_improve = 0
 
-        #     if ckpt_manager:
-        #         ckpt_path = ckpt_manager.save()
-        #         # print(f"💾 Saved checkpoint: {ckpt_path}")
-        # else:
-        #     epochs_no_improve += 1
-        #     if epochs_no_improve >= patience:
-        #         print(f"\n🛑 Early stopping at epoch {epoch}")
-        #         break
+            if ckpt_manager:
+                best_ckpt_path = ckpt_manager.save()
+                # print(f"💾 Saved checkpoint: {ckpt_path}")
+        else:
+            epochs_no_improve += 1
+            if epochs_no_improve >= patience:
+                print(f"\n🛑 Early stopping at epoch {epoch}")
+                break
             
     print("\n✅ TRAINING COMPLETE YASS BITCH!\n")
+   
+
+    # restore the latest checkpoint torej checkpoint kjer smo imeli najmanjsi val loss, zato da ne savamo modela po patience iteracijah
+    # restore best weights
+    if ckpt_manager.latest_checkpoint:
+        ckpt.restore(ckpt_manager.latest_checkpoint)
+        print(f"✅ Restored best checkpoint: {ckpt_manager.latest_checkpoint}")
+
     total_time = time.time() - start_time
     print(f"\n Total training time: {total_time/60:.2f} minutes ({total_time:.1f} sec)")
     
 
     final_model_dir = os.path.join("saved_models", ime_modela + ".keras")
     os.makedirs("saved_models", exist_ok=True)
-
     model.save(final_model_dir)
-
     print(f"Model saved to: {final_model_dir}")
 
 

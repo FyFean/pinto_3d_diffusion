@@ -158,7 +158,8 @@ def generate_small_dataset_3d(batch_size=5, H=16, W=16, D=16, T=10):
     ic_coords = ic_coords.reshape(-1, 4)  # (H*W*D, 4)
 
     # --- Query coords for all time steps ---
-    ts = np.linspace(0, 1.0, T)
+    ts = np.linspace(0, 0.4, T)
+    print("Generated time steps (ts):", ts)
     query_list = []
 
     for t in ts:
@@ -285,7 +286,7 @@ def main():
 
 
     
-    # os.makedirs("saved_dataset", exist_ok=True)
+    os.makedirs("saved_dataset", exist_ok=True)
 
     # --- Generate 2d dataset ---
     # batch_np = generate_small_dataset(
@@ -337,204 +338,229 @@ def main():
     # --- Generate 3D dataset ---
     ######################
 
-    # os.makedirs("saved_dataset", exist_ok=True)
+    os.makedirs("saved_dataset", exist_ok=True)
 
-    # # --- Generate 3D dataset ONCE ---
-    # batch_np = generate_small_dataset_3d(
-    #     batch_size=20,
-    #     H=16,
-    #     W=16,
-    #     D=16,
-    #     T=100
-    # )
+    # --- Generate 3D dataset ONCE ---
+    batch_np = generate_small_dataset_3d(
+        batch_size=20,
+        H=32,
+        W=32,
+        D=32,
+        T=40
+    )
 
     # # --- Save full dataset ---
-    # import numpy as np
-    # np.savez("saved_dataset/16x16x16_dataset_t_do_1_100_timesteps.npz", **batch_np)
-    # print("✅ Saved full 3D dataset")
+    import numpy as np
+    np.savez("saved_dataset/32x32x32_dataset_t_do_04_40_timesteps.npz", **batch_np)
+    print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
-    # train_set, val_set, test_set = split_pinto_dataset(
-    #     batch_np,
-    #     train_ratio=0.7,
-    #     val_ratio=0.1,
-    #     test_ratio=0.2, save_path="saved_dataset/pinto_split_indices_3d_moja_rita_3d_time_do_05_50_timesteps.npz",
-    #     seed=42
-    # )
+    train_set, val_set, test_set = split_pinto_dataset(
+        batch_np,
+        train_ratio=0.7,
+        val_ratio=0.1,
+        test_ratio=0.2, save_path="saved_dataset/32x32x32_dataset_t_do_04_40_timesteps_splits.npz",
+        seed=42
+    )
 
-    # print("✅ Saved dataset splits")
+    print("✅ Saved dataset splits")
 
 
     ### plot 3d ics
 
 
-    # ---- Load IC ----
-    data = np.load("saved_dataset/full_dataset_3d_moja_rita_3d_time_do_05_50_timesteps.npz")
-    ic_values = data["ic_values"]   # (B, H*W*D, 1)
+    # # # ---- Load IC ----
+    # data = np.load("saved_dataset/32x32x32_dataset_t_do_02_40_timesteps.npz")
+    # ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
-    print("ic_values shape:", ic_values.shape)
-    query_coords = data["query_coords"]   # (B, N_total, 4)
-
-
-    H = W = D = 16
-    u = ic_values[4].reshape(H, W, D)
+    # print("ic_values shape:", ic_values.shape)
+    # query_coords = data["query_coords"]   # (B, N_total, 4)
 
 
-    print("query_coords shape:", query_coords.shape)
-    print("u.min(), u.max():", u.min(), u.max())
-
-    idx = 4
-    t_vals = query_coords[idx, :, 3]   # all time coordinates for this sample
-    t_unique = np.unique(t_vals)
-
-    print("Unique time values:")
-    print(t_unique)
-
-    print(f"t_min = {t_unique.min():.6f}")
-    print(f"t_max = {t_unique.max():.6f}")
-    print(f"Nt    = {len(t_unique)}")
+    # H = W = D = 32
+    # u = ic_values[4].reshape(H, W, D)
 
 
-    ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
+    # print("query_coords shape:", query_coords.shape)
+    # print("u.min(), u.max():", u.min(), u.max())
+
+    # idx = 4
+    # t_vals = query_coords[idx, :, 3]   # all time coordinates for this sample
+    # t_unique = np.unique(t_vals)
+
+    # print("Unique time values:")
+    # print(t_unique)
+
+    # print(f"t_min = {t_unique.min():.6f}")
+    # print(f"t_max = {t_unique.max():.6f}")
+    # print(f"Nt    = {len(t_unique)}")
+
+
+    # ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
    
 
-    data = np.load("saved_dataset/full_dataset_3d_moja_rita_3d_time_do_05_50_timesteps.npz")
-    ic_values = data["ic_values"]   # (B, H*W*D, 1)
+    # data = np.load("saved_dataset/32x32x32_dataset_t_do_02_20_timesteps.npz")
+    # ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
-    z_slice = D // 2
+    # z_slice = D // 2
 
-    # choose which ICs to plot
-    indices = [0, 1, 2, 3, 4, 5,6,7]
+    # # choose which ICs to plot
+    # indices = [0, 1, 2, 3, 4, 5,6,7]
 
-    fig, axes = plt.subplots(
-        1, len(indices),
-        figsize=(3 * len(indices), 3)
-    )
+    # fig, axes = plt.subplots(
+    #     1, len(indices),
+    #     figsize=(3 * len(indices), 3)
+    # )
 
-    # shared color scale
-    all_vals = []
-    for idx in indices:
-        u_ic = ic_values[idx].reshape(H, W, D)
-        all_vals.append(u_ic[:, :, z_slice])
+    # # shared color scale
+    # all_vals = []
+    # for idx in indices:
+    #     u_ic = ic_values[idx].reshape(H, W, D)
+    #     all_vals.append(u_ic[:, :, z_slice])
 
-    vmin = np.min(all_vals)
-    vmax = np.max(all_vals)
+    # vmin = np.min(all_vals)
+    # vmax = np.max(all_vals)
 
-    for j, idx in enumerate(indices):
-        u_ic = ic_values[idx].reshape(H, W, D)
+    # for j, idx in enumerate(indices):
+    #     u_ic = ic_values[idx].reshape(H, W, D)
 
-        im = axes[j].imshow(
-            u_ic[:, :, z_slice],
-            cmap="viridis",
-            vmin=vmin,
-            vmax=vmax
-        )
-        axes[j].set_title(f"IC #{idx}")
-        axes[j].axis("off")
+    #     im = axes[j].imshow(
+    #         u_ic[:, :, z_slice],
+    #         cmap="viridis",
+    #         vmin=vmin,
+    #         vmax=vmax
+    #     )
+    #     axes[j].set_title(f"IC #{idx}")
+    #     axes[j].axis("off")
 
-    fig.colorbar(
-        im,
-        ax=axes.ravel().tolist(),
-        shrink=0.8,
-        label="u value"
-    )
+    # fig.colorbar(
+    #     im,
+    #     ax=axes.ravel().tolist(),
+    #     shrink=0.8,
+    #     label="u value"
+    # )
 
-    plt.suptitle(f"Initial Conditions (z = {z_slice})")
-    plt.show()
-
-
-
-
-
-    # ---- 3D GRAPH Magnitude → alpha (log-scaled) ----
-    values = np.abs(u)
-    print("values.min(), values.max():", values.min(), values.max())
-
-    log_vals = np.log10(values + 1e-30)
-
-    print("Log values[:2, :2, :2]:")
-    print(log_vals[:2, :2, :2])
-
-    print("log_vals.min(), log_vals.max():", log_vals.min(), log_vals.max())
-
-
-
-
-    log_norm = (log_vals - log_vals.min()) / (
-        log_vals.max() - log_vals.min()
-    )
-
-    print("log_norm[:2, :2, :2]:")
-    print(log_norm[:2, :2, :2])
-
-
-    print("log_norm.min(), log_norm.max():", log_norm.min(), log_norm.max())
+    # plt.suptitle(f"Initial Conditions (z = {z_slice})")
+    # plt.show()
 
 
 
 
 
-    cmap = cm.inferno   # or viridis, plasma, magma, etc.
+    # # # ---- 3D GRAPH Magnitude → alpha (log-scaled) ----
+    # values = np.abs(u)
+    # print("values.min(), values.max():", values.min(), values.max())
 
-    colors = cmap(log_norm)   # shape: (H, W, D, 4)
+    # log_vals = np.log10(values + 1e-30)
 
-    colors[..., 3] = 0.4   # fixed opacity for all voxels
+    # print("Log values[:2, :2, :2]:")
+    # print(log_vals[:2, :2, :2])
+
+    # print("log_vals.min(), log_vals.max():", log_vals.min(), log_vals.max())
 
 
-    fig = plt.figure(figsize=(6, 6))
-    ax = fig.add_subplot(111, projection="3d")
 
-    filled = np.ones_like(log_norm, dtype=bool)
 
-    ax.voxels(
-        filled,
-        facecolors=colors,
-        edgecolor=None
-    )
+    # log_norm = (log_vals - log_vals.min()) / (
+    #     log_vals.max() - log_vals.min()
+    # )
 
-    ax.set_xlim(0, H)
-    ax.set_ylim(0, W)
-    ax.set_zlim(0, D)
+    # print("log_norm[:2, :2, :2]:")
+    # print(log_norm[:2, :2, :2])
 
-    ax.set_box_aspect((H, W, D))
-    ax.view_init(elev=25, azim=45)
 
-    ax.set_title("IC colored by log-magnitude")
-
-    plt.tight_layout()
-    plt.show()
+    # print("log_norm.min(), log_norm.max():", log_norm.min(), log_norm.max())
 
 
 
 
 
+    # cmap = cm.inferno   # or viridis, plasma, magma, etc.
 
-    alpha = np.clip(log_norm, 0.05, 1.0)
+    # colors = cmap(log_norm)   # shape: (H, W, D, 4)
+
+    # colors[..., 3] = 0.4   # fixed opacity for all voxels
+
+
+    # fig = plt.figure(figsize=(6, 6))
+    # ax = fig.add_subplot(111, projection="3d")
+
+    # filled = np.ones_like(log_norm, dtype=bool)
+
+    # ax.voxels(
+    #     filled,
+    #     facecolors=colors,
+    #     edgecolor=None
+    # )
+
+    # ax.set_xlim(0, H)
+    # ax.set_ylim(0, W)
+    # ax.set_zlim(0, D)
+
+    # ax.set_box_aspect((H, W, D))
+    # ax.view_init(elev=25, azim=45)
+
+    # ax.set_title("IC colored by log-magnitude")
+
+    # plt.tight_layout()
+    # plt.show()
 
 
 
-    x, y, z = np.indices(u.shape)
-    mask = alpha > 0.1
 
-    # Size scaling (tune these two numbers)
-    s_min = 10
-    s_max = 300
 
-    sizes = s_min + (s_max - s_min) * alpha[mask]
 
-    fig = plt.figure()
-    ax = fig.add_subplot(projection="3d")
+    # alpha = np.clip(log_norm, 0.05, 1.0)
 
-    ax.scatter(
-        x[mask], y[mask], z[mask],
-        c=alpha[mask],
-        s=sizes,
-        cmap="inferno",
-        alpha=0.9
-    )
 
-    ax.set_box_aspect((H, W, D))
-    plt.show()
+
+    # x, y, z = np.indices(u.shape)
+    # mask = alpha > 0.1
+
+    # # Size scaling (tune these two numbers)
+    # s_min = 10
+    # s_max = 300
+
+    # sizes = s_min + (s_max - s_min) * alpha[mask]
+
+    # fig = plt.figure()
+    # ax = fig.add_subplot(projection="3d")
+
+    # ax.scatter(
+    #     x[mask], y[mask], z[mask],
+    #     c=alpha[mask],
+    #     s=sizes,
+    #     cmap="inferno",
+    #     alpha=0.9
+    # )
+
+    # ax.set_box_aspect((H, W, D))
+    # plt.show()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
