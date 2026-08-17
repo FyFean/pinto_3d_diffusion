@@ -78,7 +78,7 @@ def main():
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
-        Nt=40,               # number of time steps per trajectory
+        Nt=60,               # number of time steps per trajectory
         causal=True, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
         causal_eps=40.0,
         image_shape=image_shape
@@ -86,13 +86,13 @@ def main():
     
     trainer = PINTOTrainer(model, optimizer, pde)
 
-    dataset_name =  "saved_dataset/32x32x32_dataset_t_do_04_40_timesteps.npz"
-    split_name = "saved_dataset/32x32x32_dataset_t_do_04_40_timesteps_splits.npz"
+    dataset_name =  "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps.npz"
+    split_name = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_splits.npz"
 
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_dataset_t_do_04_40_timesteps"
+    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_sigmoid"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:

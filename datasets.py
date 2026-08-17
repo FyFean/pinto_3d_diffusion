@@ -158,7 +158,7 @@ def generate_small_dataset_3d(batch_size=5, H=16, W=16, D=16, T=10):
     ic_coords = ic_coords.reshape(-1, 4)  # (H*W*D, 4)
 
     # --- Query coords for all time steps ---
-    ts = np.linspace(0, 0.4, T)
+    ts = np.linspace(0, 0.6, T)
     print("Generated time steps (ts):", ts)
     query_list = []
 
@@ -336,6 +336,8 @@ def main():
 
     ######################
     # --- Generate 3D dataset ---
+    # tuki lahko manually nastavs velikost volumna in timesteps. Potem mas pa v funkciji generate_small_dataset_3d 
+    # se za doloct od kok do kok gre casovno torej ts = np.linspace(0, 0.4, T) gre do 0.4 z T steps in between.
     ######################
 
     os.makedirs("saved_dataset", exist_ok=True)
@@ -346,12 +348,12 @@ def main():
         H=32,
         W=32,
         D=32,
-        T=40
+        T=60
     )
 
     # # --- Save full dataset ---
     import numpy as np
-    np.savez("saved_dataset/32x32x32_dataset_t_do_04_40_timesteps.npz", **batch_np)
+    np.savez("saved_dataset/32x32x32_dataset_t_do_06_60_timesteps.npz", **batch_np)
     print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
@@ -359,16 +361,18 @@ def main():
         batch_np,
         train_ratio=0.7,
         val_ratio=0.1,
-        test_ratio=0.2, save_path="saved_dataset/32x32x32_dataset_t_do_04_40_timesteps_splits.npz",
+        test_ratio=0.2, save_path="saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_splits.npz",
         seed=42
     )
 
     print("✅ Saved dataset splits")
 
 
+
+
+
     ### plot 3d ics
-
-
+    
     # # # ---- Load IC ----
     # data = np.load("saved_dataset/32x32x32_dataset_t_do_02_40_timesteps.npz")
     # ic_values = data["ic_values"]   # (B, H*W*D, 1)
@@ -398,50 +402,51 @@ def main():
 
     # ############# PLOT JUST THE SIMPLE Z SLICES OF THE IC ############
    
+    H = W = D = 32
 
-    # data = np.load("saved_dataset/32x32x32_dataset_t_do_02_20_timesteps.npz")
-    # ic_values = data["ic_values"]   # (B, H*W*D, 1)
+    data = np.load("saved_dataset/32x32x32_dataset_t_do_06_60_timesteps.npz")
+    ic_values = data["ic_values"]   # (B, H*W*D, 1)
 
-    # z_slice = D // 2
+    z_slice = D // 2
 
-    # # choose which ICs to plot
-    # indices = [0, 1, 2, 3, 4, 5,6,7]
+    # choose which ICs to plot
+    indices = [0, 1, 2, 3, 4, 5,6,7]
 
-    # fig, axes = plt.subplots(
-    #     1, len(indices),
-    #     figsize=(3 * len(indices), 3)
-    # )
+    fig, axes = plt.subplots(
+        1, len(indices),
+        figsize=(3 * len(indices), 3)
+    )
 
-    # # shared color scale
-    # all_vals = []
-    # for idx in indices:
-    #     u_ic = ic_values[idx].reshape(H, W, D)
-    #     all_vals.append(u_ic[:, :, z_slice])
+    # shared color scale
+    all_vals = []
+    for idx in indices:
+        u_ic = ic_values[idx].reshape(H, W, D)
+        all_vals.append(u_ic[:, :, z_slice])
 
-    # vmin = np.min(all_vals)
-    # vmax = np.max(all_vals)
+    vmin = np.min(all_vals)
+    vmax = np.max(all_vals)
 
-    # for j, idx in enumerate(indices):
-    #     u_ic = ic_values[idx].reshape(H, W, D)
+    for j, idx in enumerate(indices):
+        u_ic = ic_values[idx].reshape(H, W, D)
 
-    #     im = axes[j].imshow(
-    #         u_ic[:, :, z_slice],
-    #         cmap="viridis",
-    #         vmin=vmin,
-    #         vmax=vmax
-    #     )
-    #     axes[j].set_title(f"IC #{idx}")
-    #     axes[j].axis("off")
+        im = axes[j].imshow(
+            u_ic[:, :, z_slice],
+            cmap="viridis",
+            vmin=vmin,
+            vmax=vmax
+        )
+        axes[j].set_title(f"IC #{idx}")
+        axes[j].axis("off")
 
-    # fig.colorbar(
-    #     im,
-    #     ax=axes.ravel().tolist(),
-    #     shrink=0.8,
-    #     label="u value"
-    # )
+    fig.colorbar(
+        im,
+        ax=axes.ravel().tolist(),
+        shrink=0.8,
+        label="u value"
+    )
 
-    # plt.suptitle(f"Initial Conditions (z = {z_slice})")
-    # plt.show()
+    plt.suptitle(f"Initial Conditions (z = {z_slice})")
+    plt.show()
 
 
 

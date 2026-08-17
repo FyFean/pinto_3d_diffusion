@@ -179,6 +179,7 @@ def build_pinto_model_3d(embed_dim=64, num_heads=2):
 
     skip = layers.Add()([query, attn])
     hidden = dense_mlp(skip, [embed_dim], "post_attn_mlp")
+    
     # output = layers.Dense(1, activation="sigmoid", name="u")(hidden) # the sigmoid is back motherfuckersssss!!!! aerakjfgaekrjfgjeakr
     output = layers.Dense(1, name="u")(hidden)  # linear output YOU DONT HAVE SIGMOID RIGHT NOW!!!! PREJ JE BLO. output = layers.Dense(1, activation="sigmoid", name='output_u')(hidden)
     # output = layers.Dense(1, activation="softplus", name="u")(hidden) # SOFTPLUS
