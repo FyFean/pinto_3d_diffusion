@@ -86,13 +86,13 @@ def main():
     
     trainer = PINTOTrainer(model, optimizer, pde)
 
-    dataset_name =  "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps.npz"
-    split_name = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_splits.npz"
+    dataset_name =  "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples.npz"
+    split_name = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples_splits.npz"
 
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_sigmoid"
+    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_ADJUSTED_NEUMANN"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:
@@ -245,24 +245,12 @@ def main():
                 for k, v in train_set.items()
             }
 
-            # SUBSAMPLING: SAMPLAMO SIMPLE CEZ VSE X,Y,Z,T, NE SAMO CEZ VOXELS
-            # query_coords = batch["query_coords"]  # (1, Nq, 4)
-            # Nq = tf.shape(query_coords)[1]
-            #  random indices for subsampling but keep only n_sample indices, range produces indices [0, 1, 2, 3, ..., 40959] in shuffle permutates the indices to [182, 39201, 7, 1200, 55, ...] for exmaple, then we just take N_sample of them
-            # idx = tf.random.shuffle(tf.range(Nq))[:N_sample]
-            # # subsample query points: Gather takes specific elements from a tensor using index positions.
-            # batch["query_coords"] = tf.gather(
-            #     query_coords, idx, axis=1
-            # )
-            
-
-
             # SUBSAMPLING: SAMPLAMO SAMO CEZ VOLUMEN, NOT CEZ TIME STEPS
             query_coords = batch["query_coords"]   # (1, Nq, 4)
             T = pde.Nt
             H, W, Z = pde.H, pde.W, pde.Z
             Nxyz = H * W * Z 
-            # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
+            # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] in pol vzames tok teh indexov kot je N_sample_xyz
             spatial_idx = tf.random.shuffle(tf.range(Nxyz))[:N_sample_xyz]
             
             # tf.print("Spatial indices (shuffled):", spatial_idx)
@@ -277,11 +265,6 @@ def main():
 
             # gather those points
             batch["query_coords"] = tf.gather(query_coords, idx, axis=1)
-
-
-            
-
-
 
             # print("selected indices", idx.numpy())
             # print("Subsampled query coords shape:", batch["query_coords"].shape)
@@ -309,13 +292,6 @@ def main():
                 for k, v in val_set.items()
             }
             
-            # subsampling for validation as well
-            # query_coords = batch["query_coords"]
-            # Nq = tf.shape(query_coords)[1]
-            # idx = tf.random.shuffle(tf.range(Nq))[:N_sample]
-            # batch["query_coords"] = tf.gather(
-            #     query_coords, idx, axis=1
-            # )
 
             # SUBSAMPLING: SAMPLAMO SAMO CEZ VOLUMEN, NOT CEZ TIME STEPS
             query_coords = batch["query_coords"]   # (1, Nq, 4)
@@ -333,8 +309,6 @@ def main():
 
             # gather those points
             batch["query_coords"] = tf.gather(query_coords, idx, axis=1)
-
-
 
             metrics = trainer.val_step(batch)
             val_loss_list.append(float(metrics["loss"]))

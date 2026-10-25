@@ -15,16 +15,10 @@ class PINTOTrainer:
         ic_values    = batch["ic_values"]     # (B, Nic, 1)
         bc_coords    = batch["bc_coords"]     # (B, Nb, 4)
 
-
-
-
-
-
         B  = tf.shape(query_coords)[0]
         Nq = tf.shape(query_coords)[1]
         Nic = tf.shape(ic_coords)[1]
         Nb = tf.shape(bc_coords)[1]
-
 
 
         N_BC_subsamples = 512   # try 128, 256, 512, 1024
@@ -119,18 +113,6 @@ class PINTOTrainer:
             # tf.print("subsampled MSE GT shape:", tf.shape(ic_values_sub))
 
 
-           
-            # u_ic_pred = self.model([
-            #     ic_coords[..., 0:1],
-            #     ic_coords[..., 1:2],
-            #     ic_coords[..., 2:3],
-            #     ic_coords[..., 0:1] * 0.0,   # t = 0
-            #     ic_coords[..., 0:1],
-            #     ic_coords[..., 1:2],
-            #     ic_coords[..., 2:3],
-            #     ic_coords[..., 0:1] * 0.0,
-            #     ic_values
-            # ], training=True)
 
             # -------- physics/residual loss --------
             if self.pde.causal:
@@ -275,7 +257,7 @@ class PINTOTrainer:
                 ic_coords[..., 2:3],       # z_ic (full)
                 ic_coords[..., 3:4],       # t_ic (full)
                 ic_values                  # ic values (full)
-            ], training=True)
+            ], training=False)
 
             
             # tf.print("\n--- TRAIN STEP DEBUG ---")

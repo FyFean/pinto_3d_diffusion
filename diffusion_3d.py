@@ -43,6 +43,11 @@ class DiffusionPDE:
 
         self.H, self.W, self.Z = image_shape  # spatial grid
 
+        # --- diagnostics: last-seen per-timestep residual & causal weights ---
+        self.last_res_per_t = None   # (B, Nt) mean squared residual per timestep
+        self.last_weights   = None   # (B, Nt) causal weights per timestep
+
+
     # -------------------------------------------------
     # Standard residual loss
     # -------------------------------------------------
@@ -60,7 +65,7 @@ class DiffusionPDE:
     # -------------------------------------------------
     def causal_residual_loss(self, u_t, u_xx, u_yy, u_zz):
         """
-        Causal-weighted residual loss.
+        Causal-weighted residual loss. Weight for timestep i = exp(−ε · (sum of residuals at all timesteps before i))
 
         Assumes interior points are ordered as Nt time blocks,
         each of size Nxyz = H * W * Z.
@@ -86,7 +91,8 @@ class DiffusionPDE:
         # tf.print("Batch size (B):", B)
         # tf.print("Total residual evaluation points:", B * N_total)
         # tf.print("Residual shape after reshape!!!!!!!", tf.shape(residual_sq))
-        
+
+       
 
         # mean over spatial points (axis=2) gives (B, Nt), u get average squared residual per time step
         res_per_t = tf.reduce_mean(residual_sq, axis=2)  # (B, Nt)
@@ -95,7 +101,13 @@ class DiffusionPDE:
         cumsum = tf.cumsum(res_per_t, axis=1, exclusive=True)
         #if earlier time steps already have large error, then later time steps get smaller weight (casual weighing)
         weights = tf.exp(-self.causal_eps * cumsum)
+        #weights = tf.stop_gradient(tf.exp(-self.causal_eps * cumsum)) # treat this quantity as a fixed constant when computing gradients — compute its value normally in the forward pass, but do not let gradients flow back through it.
 
+    # --- stash for diagnostics (read from epoch loop; holds LAST call's values) ---
+        self.last_res_per_t = res_per_t
+        self.last_weights   = weights
+
+                
         #final avg loss
         return tf.reduce_mean(weights * res_per_t)
 
@@ -150,6 +162,7 @@ class DiffusionPDE:
             left | right | front | back | bottom | top
         )  # (B, Nb, 1)
 
+
         
          # -----------------------
         # PRINT DIAGNOSTICS
@@ -178,19 +191,78 @@ class DiffusionPDE:
         # -----------------------
         # Neumann BC (zero flux)
         # -----------------------
-        nx = -1.0 * tf.cast(left, tf.float32) + 1.0 * tf.cast(right, tf.float32)
-        ny = -1.0 * tf.cast(front, tf.float32) + 1.0 * tf.cast(back,  tf.float32)
-        nz = -1.0 * tf.cast(bottom, tf.float32) + 1.0 * tf.cast(top,   tf.float32)
+        
 
-        # normal derivative du/dn
-        normal_flux = (
-            u_bc_x * nx +
-            u_bc_y * ny +
-            u_bc_z * nz
-        )  # (B, Nb, 1)
+        # Za vsako prostorsko smer določimo masko točk, ki ležijo
+        # na eni od obeh pripadajočih sten kocke.
+        # Primer: mask_x vsebuje točke na stenah x=0 in x=1.
+        mask_x = left | right
+        mask_y = front | back
+        mask_z = bottom | top
 
-        flux_b = tf.boolean_mask(normal_flux, boundary_mask)
-        return tf.reduce_mean(tf.square(flux_b))
+        # Na vsaki steni želimo, da je odvod v smeri normale enak 0.
+        # Na stenah x=0 in x=1 zato preverjamo du/dx = 0,
+        # na stenah y=0 in y=1 preverjamo du/dy = 0,
+        # na stenah z=0 in z=1 pa du/dz = 0.
+        #
+        # Za vsako smer izberemo ustrezne odvode in jih kvadriramo.
+        # Tako kaznujemo odstopanja od ničelnega normalnega odvoda.
+        loss_x = tf.reduce_sum(
+            tf.square(tf.boolean_mask(u_bc_x, mask_x))
+        )
+        loss_y = tf.reduce_sum(
+            tf.square(tf.boolean_mask(u_bc_y, mask_y))
+        )
+        loss_z = tf.reduce_sum(
+            tf.square(tf.boolean_mask(u_bc_z, mask_z))
+        )
+
+        # Zakaj računamo izgube za posamezne smeri ločeno?
+        #
+        # Točka na presečišču dveh sten (npr. x=0, y=0)
+        # mora izpolnjevati OBA pogoja:
+        #   du/dx = 0 in du/dy = 0.
+        #
+        # Če bi odvoda najprej sešteli in nato kvadrirali,
+        # bi se lahko med seboj izničila, čeprav nobeden ni 0.
+        #
+        # Z ločenim kvadriranjem se temu izognemo.
+        # Točke na robovih prispevajo dva pogoja,
+        # točke v vogalih kocke pa tri.
+
+        # Preštejemo vse preverjene pogoje.
+        # Točka na eni steni prispeva 1,
+        # točka na presečišču dveh sten 2,
+        # točka v vogalu pa 3.
+        count = (
+            tf.reduce_sum(tf.cast(mask_x, tf.float32)) +
+            tf.reduce_sum(tf.cast(mask_y, tf.float32)) +
+            tf.reduce_sum(tf.cast(mask_z, tf.float32))
+        )
+
+        # Skupna BC izguba je povprečje kvadratov vseh
+        # preverjenih normalnih odvodov.
+        #
+        # tf.maximum prepreči deljenje z 0, če v izbranem
+        # vzorcu slučajno ne bi bilo nobene robne točke.
+        return (loss_x + loss_y + loss_z) / tf.maximum(count, 1.0)
+
+
+
+        #### prejsna implementacija
+        # nx = -1.0 * tf.cast(left, tf.float32) + 1.0 * tf.cast(right, tf.float32)
+        # ny = -1.0 * tf.cast(front, tf.float32) + 1.0 * tf.cast(back,  tf.float32)
+        # nz = -1.0 * tf.cast(bottom, tf.float32) + 1.0 * tf.cast(top,   tf.float32)
+
+        # # normal derivative du/dn
+        # normal_flux = (
+        #     u_bc_x * nx +
+        #     u_bc_y * ny +
+        #     u_bc_z * nz
+        # )  # (B, Nb, 1)
+
+        # flux_b = tf.boolean_mask(normal_flux, boundary_mask)
+        # return tf.reduce_mean(tf.square(flux_b))
 
 
 

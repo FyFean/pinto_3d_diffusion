@@ -344,7 +344,7 @@ def main():
 
     # --- Generate 3D dataset ONCE ---
     batch_np = generate_small_dataset_3d(
-        batch_size=20,
+        batch_size=40,
         H=32,
         W=32,
         D=32,
@@ -353,7 +353,7 @@ def main():
 
     # # --- Save full dataset ---
     import numpy as np
-    np.savez("saved_dataset/32x32x32_dataset_t_do_06_60_timesteps.npz", **batch_np)
+    np.savez("saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples.npz", **batch_np)
     print("✅ Saved full 3D dataset")
 
     # --- Split & save indices ---
@@ -361,7 +361,7 @@ def main():
         batch_np,
         train_ratio=0.7,
         val_ratio=0.1,
-        test_ratio=0.2, save_path="saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_splits.npz",
+        test_ratio=0.2, save_path="saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples_splits.npz",
         seed=42
     )
 
