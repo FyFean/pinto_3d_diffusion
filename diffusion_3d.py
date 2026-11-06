@@ -43,9 +43,6 @@ class DiffusionPDE:
 
         self.H, self.W, self.Z = image_shape  # spatial grid
 
-        # --- diagnostics: last-seen per-timestep residual & causal weights ---
-        self.last_res_per_t = None   # (B, Nt) mean squared residual per timestep
-        self.last_weights   = None   # (B, Nt) causal weights per timestep
 
 
     # -------------------------------------------------
@@ -64,11 +61,17 @@ class DiffusionPDE:
     # Causal residual loss
     # -------------------------------------------------
     def causal_residual_loss(self, u_t, u_xx, u_yy, u_zz):
+        """Scalar causal loss; use residual_diagnostics for runtime metrics."""
+        return self.residual_diagnostics(
+            u_t, u_xx, u_yy, u_zz, causal=True
+        )["loss_res"]
+
+    def residual_diagnostics(self, u_t, u_xx, u_yy, u_zz, causal=None):
         """
         Causal-weighted residual loss. Weight for timestep i = exp(−ε · (sum of residuals at all timesteps before i))
 
-        Assumes interior points are ordered as Nt time blocks,
-        each of size Nxyz = H * W * Z.
+        Assumes Nt time blocks with equal numbers of sampled spatial points.
+        Returns tensors explicitly so diagnostics work inside tf.function.
 
         u_t, u_xx, u_yy, u_zz: (B, N_total, 1)
         """
@@ -100,16 +103,19 @@ class DiffusionPDE:
         # causal weighting, izracunaj cumsum of squared residuals up to each time step (brez current one) 
         cumsum = tf.cumsum(res_per_t, axis=1, exclusive=True)
         #if earlier time steps already have large error, then later time steps get smaller weight (casual weighing)
-        weights = tf.exp(-self.causal_eps * cumsum)
-        #weights = tf.stop_gradient(tf.exp(-self.causal_eps * cumsum)) # treat this quantity as a fixed constant when computing gradients — compute its value normally in the forward pass, but do not let gradients flow back through it.
-
-    # --- stash for diagnostics (read from epoch loop; holds LAST call's values) ---
-        self.last_res_per_t = res_per_t
-        self.last_weights   = weights
-
-                
-        #final avg loss
-        return tf.reduce_mean(weights * res_per_t)
+        # weights = tf.exp(-self.causal_eps * cumsum) #tukaj lahko TF optimizira tudi casual weights ne dejasnke predikcije, kar je pa narobe torej moremo dati stop_gradient na casual weights
+        if causal is None:
+            causal = self.causal
+        weights = (
+            tf.stop_gradient(tf.exp(-self.causal_eps * cumsum))
+            if causal else tf.ones_like(res_per_t)
+        )
+        return {
+            "loss_res": tf.reduce_mean(weights * res_per_t),
+            "loss_res_unweighted": tf.stop_gradient(tf.reduce_mean(res_per_t)),
+            "res_per_t": tf.stop_gradient(res_per_t),
+            "causal_weights": weights,
+        }
 
 
     

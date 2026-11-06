@@ -1,0 +1,10 @@
+Metric,Value
+Model,32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual
+Test samples,8
+MSE,0.00307481949760889
+MAE,0.0337686825543642
+Mean relative L2 (%),48.797035741143524
+Mean absolute mass drift (%),33.467048798534094
+Diffusion coefficient,0.1
+Numerical dt,0.001
+Boundary mode,mirror

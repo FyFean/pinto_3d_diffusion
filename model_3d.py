@@ -20,29 +20,44 @@ def dense_mlp(x, units, name_prefix="mlp", activation="tanh"):
 
 
 
-### WINDOWS VERSION:
+@tf.keras.utils.register_keras_serializable(package="PINTO")
+class FourierEmbedding(layers.Layer):
+    """Fixed random features whose projection survives checkpoints and .keras saves."""
+
+    def __init__(self, num_frequencies=16, scale=10.0, seed=None, **kwargs):
+        super().__init__(**kwargs)
+        self.num_frequencies = int(num_frequencies)
+        self.scale = float(scale)
+        self.seed = seed
+
+    def build(self, input_shape):
+        rng = np.random.default_rng(self.seed)
+        projection = rng.normal(
+            scale=self.scale, size=(int(input_shape[-1]), self.num_frequencies)
+        )
+        self.projection = self.add_weight(
+            name="projection",
+            shape=projection.shape,
+            initializer=tf.keras.initializers.Constant(projection),
+            trainable=False,
+        )
+        super().build(input_shape)
+
+    def call(self, inputs):
+        projected = tf.matmul(inputs, self.projection)
+        return tf.concat([tf.sin(projected), tf.cos(projected)], axis=-1)
+
+    def get_config(self):
+        return {
+            **super().get_config(),
+            "num_frequencies": self.num_frequencies,
+            "scale": self.scale,
+            "seed": self.seed,
+        }
+
+
 def fourier_embedding(x, num_frequencies=16, scale=10.0, seed=None):
-    """
-    Fourier feature embedding for coordinate tensors (..., input_dim).
-    """
-
-    input_dim = tf.shape(x)[-1]
-
-    # Sample Gaussian matrix B ONCE
-    rng = np.random.default_rng(seed)
-    B_np = rng.normal(scale=scale, size=(int(x.shape[-1]), num_frequencies))
-
-    B = tf.constant(B_np, dtype=tf.float32)
-
-    # Project
-    x_proj = tf.matmul(x, B)   # (..., num_frequencies)
-
-    # Sin / Cos
-    sin_term = tf.sin(x_proj)
-    cos_term = tf.cos(x_proj)
-
-    # Concatenate
-    return tf.concat([sin_term, cos_term], axis=-1)
+    return FourierEmbedding(num_frequencies, scale, seed)(x)
 
 
 ### MAC VERSION WITH KERAS 3:

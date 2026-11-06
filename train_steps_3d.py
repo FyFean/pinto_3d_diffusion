@@ -28,6 +28,20 @@ class PINTOTrainer:
         bc_idx = tf.random.shuffle(tf.range(Nb))[:N_BC_subsamples]
         bc_coords_sub = tf.gather(bc_coords, bc_idx, axis=1)
 
+        # ``bc_coords`` ima trenutno samo koordinate ki imajo casovno koordinato t=0, tko je v datasetu generiran. Ker mamo neumn dataset
+        # generation bomo kar tukaj adjustali da bc_times generira random casovne koordinate med min in max casovno koordinato torej iz intervala [t=0, t=T]
+        # torej evaluatamo bc_coords_sub na random casovnih koordinatah, ker je to potrebno za Neumann BC, da se enforce throughout the trajectory. Isto na Val stepu
+        #
+        t_min = tf.reduce_min(query_coords[..., 3])
+        t_max = tf.reduce_max(query_coords[..., 3])
+        bc_times = tf.random.uniform(
+            shape=(B, tf.shape(bc_coords_sub)[1], 1),
+            minval=t_min,
+            maxval=t_max,
+            dtype=bc_coords_sub.dtype,
+        )
+        bc_coords_sub = tf.concat([bc_coords_sub[..., :3], bc_times], axis=-1)
+
         coords_all = tf.concat([query_coords, bc_coords_sub], axis=1)  # (B, Nq+Nb_subsampled, 4)
         
         # tf.print("query_coords shape:", tf.shape(query_coords))
@@ -115,14 +129,10 @@ class PINTOTrainer:
 
 
             # -------- physics/residual loss --------
-            if self.pde.causal:
-                loss_res = self.pde.causal_residual_loss(
-                    u_t_int, u_xx, u_yy, u_zz
-                )
-            else:
-                loss_res = self.pde.residual_loss(
-                    u_t_int, u_xx, u_yy, u_zz, self.pde.D
-                )
+            residual_metrics = self.pde.residual_diagnostics(
+                u_t_int, u_xx, u_yy, u_zz
+            )
+            loss_res = residual_metrics["loss_res"]
 
             # -------- initial condition loss --------
             # loss_ic = self.pde.ic_loss(
@@ -152,6 +162,7 @@ class PINTOTrainer:
             print("coords_all.shape[-1] mora biti 4:", coords_all.shape[-1])
 
             return {
+                **residual_metrics,
                 "loss": total_loss,
                 "loss_res": loss_res,
                 "loss_ic": loss_ic,
@@ -162,14 +173,15 @@ class PINTOTrainer:
 
 
     @tf.function
-    def val_step(self, batch):
+    def val_step(self, batch, seed):
         """
         Validation step for 3D PINTO diffusion.
         - No weight updates
         - Gradients only w.r.t coordinates
+        - Ordinary PDE residual across all times, regardless of training causality
         """
 
-        query_coords = batch["query_coords"]  # (B, Nq, 4)
+        query_coords = batch["query_coords"]  # (B, Nq, 4) -> torej vsakic iste koordinate ki pridejo iz funkcije  make_validation_spatial_indices(...)
         ic_coords    = batch["ic_coords"]     # (B, Nic, 4)
         ic_values    = batch["ic_values"]     # (B, Nic, 1)
         bc_coords    = batch["bc_coords"]     # (B, Nb, 4)
@@ -182,8 +194,38 @@ class PINTOTrainer:
         N_IC_subsamples = 1024
 
         # BOUNDARY COORDS SUBSAMPLING
-        bc_idx = tf.random.shuffle(tf.range(Nb))[:N_BC_subsamples]
+        # bc_idx = tf.random.shuffle(tf.range(Nb))[:N_BC_subsamples] # --> RANDOM EVERY VAL STEP, NOT GOOD, WE WANT SAME SUBSAMPLED POINTS FOR EVERY VAL EPOCH, SO WE CAN COMPARE LOSS ACROSS EPOCHS
+        
+        # Fixed random BC indices for reproducible validation. -> BETTER, SELECTSAME SUBSAMPLED POINTS BASED ON THE SEED 
+        bc_idx = tf.random.experimental.stateless_shuffle(
+            tf.range(Nb),
+            seed=seed + tf.constant([0, 1], dtype=tf.int32)
+        )[:N_BC_subsamples] # btw, stateless shuffle always produces the same permutation when given the same seed.
+
         bc_coords_sub = tf.gather(bc_coords, bc_idx, axis=1)
+
+        # Match training: enforce the Neumann condition at random times
+        # throughout the trajectory.
+        t_min = tf.reduce_min(query_coords[..., 3])
+        t_max = tf.reduce_max(query_coords[..., 3])
+        # bc_times = tf.random.uniform(
+        #     shape=(B, tf.shape(bc_coords_sub)[1], 1),
+        #     minval=t_min,
+        #     maxval=t_max,
+        #     dtype=bc_coords_sub.dtype,
+        # )
+
+        # Fixed random BC times for reproducible validation. Torej BC tudi gre cez random times, torej imamo koordinate in jih distrubuiramo cez ceu casovni interval. Vedno iste spet.
+        bc_times = tf.random.stateless_uniform(
+            shape=(B, tf.shape(bc_coords_sub)[1], 1),
+            seed=seed + tf.constant([0, 2], dtype=tf.int32),
+            minval=t_min,
+            maxval=t_max,
+            dtype=bc_coords_sub.dtype,
+        )
+
+
+        bc_coords_sub = tf.concat([bc_coords_sub[..., :3], bc_times], axis=-1)
 
         # -------- CONCAT interior subsampled + boundary subsampled --------
         coords_all = tf.concat([query_coords, bc_coords_sub], axis=1)  # (B, Nq+Nb_subsampled, 4)
@@ -241,7 +283,13 @@ class PINTOTrainer:
             # another forward pass for intial conditions prediction [query coords (ic) x,y,z,t=0,    ic coords x,y,z,t=0,    ic values]
             N_ic = tf.shape(ic_coords)[1]
             # [0, 1, 2, 3, ..., 16*16] in shuffle permutates the indices to [182, 3201, 7, 1200, 55, ...] 
-            spatial_idx = tf.random.shuffle(tf.range(N_ic))[:N_IC_subsamples]
+            # spatial_idx = tf.random.shuffle(tf.range(N_ic))[:N_IC_subsamples] # -> NOT GOOD, WE WANT SAME SUBSAMPLED POINTS FOR EVERY VAL EPOCH, SO WE CAN COMPARE LOSS ACROSS EPOCHS
+            
+            # Fixed random IC indices for reproducible validation. evo tole je bols
+            spatial_idx = tf.random.experimental.stateless_shuffle(
+                tf.range(N_ic),
+                seed=seed + tf.constant([0, 3], dtype=tf.int32)
+            )[:N_IC_subsamples]
             
             ic_coords_sub = tf.gather(ic_coords, spatial_idx, axis=1)
             ic_values_sub = tf.gather(ic_values, spatial_idx, axis=1) # za MSE racunanje 
@@ -284,15 +332,12 @@ class PINTOTrainer:
             #     ic_values
             # ], training=True)
             
-            # -------- losses -------- 
-            if self.pde.causal:
-                loss_res = self.pde.causal_residual_loss(
-                    u_t_int, u_xx, u_yy, u_zz
-                )
-            else:
-                loss_res = self.pde.residual_loss(
-                    u_t_int, u_xx, u_yy, u_zz, self.pde.D
-                )
+           # Pri validaciji uporabimo navadn (ne causual weighing) PDE residual, saj želimo oceniti napako skozi vse časovne korake, ne pa dajati prednosti začetnim.
+            # To ne vpliva na early stopping, saj primerjamo validacijske izgube med epohami, ne pa validacijske s trenirno.
+            residual_metrics = self.pde.residual_diagnostics(
+                u_t_int, u_xx, u_yy, u_zz, causal=False
+            )
+            loss_res = residual_metrics["loss_res"]
 
             # loss_ic = self.pde.ic_loss(
             #     u_interior[:, :ic_coords.shape[1], :],
@@ -315,6 +360,7 @@ class PINTOTrainer:
         del tape
 
         return {
+            **residual_metrics,
             "loss": total_loss,
             "loss_res": loss_res,
             "loss_ic": loss_ic,

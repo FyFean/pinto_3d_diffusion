@@ -5,3 +5,4 @@ numpy_data/
 checkpoints/
 slicer_frames*/
 napari_export
+__pycache__/

@@ -18,6 +18,8 @@ from datasets import generate_small_dataset, split_pinto_dataset, load_pinto_dat
 from model_3d import build_pinto_model_3d
 from diffusion_3d import DiffusionPDE
 from train_steps_3d import PINTOTrainer
+from scripts.validation_sampling import make_validation_spatial_indices
+from scripts.training_progress import TrainingProgress, validate_resume_checkpoint
 
 
 # def make_fake_batch(batch_size=4, image_shape=(32, 32), times=(0.0, 0.01, 0.02)):
@@ -74,12 +76,12 @@ def main():
         D=0.1,
         weight_res=3.5,
         weight_ic=3000.0,
-        weight_bc=0.0006,
+        weight_bc=0.01,
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
         Nt=60,               # number of time steps per trajectory
-        causal=True, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
+        causal=False, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
         causal_eps=40.0,
         image_shape=image_shape
         )
@@ -92,7 +94,7 @@ def main():
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_ADJUSTED_NEUMANN"
+    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:
@@ -164,9 +166,15 @@ def main():
     ckpt_dir = os.path.join("checkpoints", "pinto", run_id)
     os.makedirs(ckpt_dir, exist_ok=True)
 
-    ckpt = tf.train.Checkpoint(model=model, optimizer=optimizer)
+    progress = TrainingProgress()
+    ckpt = tf.train.Checkpoint(model=model, optimizer=optimizer, progress=progress)
     ckpt_manager = tf.train.CheckpointManager(
         ckpt, directory=ckpt_dir, max_to_keep=5
+    )
+    # Keep the best model independently: periodic saves may prune only their
+    # own history, never the checkpoint used for the final model export.
+    best_ckpt_manager = tf.train.CheckpointManager(
+        ckpt, directory=os.path.join(ckpt_dir, "best"), max_to_keep=1
     )
 
     print(f"Checkpoint directory: {ckpt_dir}", flush=True)
@@ -176,11 +184,31 @@ def main():
     
     epochs=3000
     patience=300
-    best_val = np.inf
-    epochs_no_improve = 0
     min_delta=1e-5
 
-    N_sample_xyz = 1  # number of interior query points to sample THE VOLUME
+    # To resume, set this to a new-format checkpoint prefix (without .index).
+    # Epoch, best loss, patience counter, and best path restore automatically.
+    # Keep the same dataset, validation definition, and loss settings.
+    resume_checkpoint = None
+    resume_start_epoch = 0
+
+    if resume_checkpoint and not tf.io.gfile.exists(resume_checkpoint + ".index"):
+        raise FileNotFoundError(f"Resume checkpoint not found: {resume_checkpoint}")
+
+    if resume_checkpoint:
+        validate_resume_checkpoint(resume_checkpoint)
+
+    N_sample_xyz = 16  # training spatial points, resampled on every update
+
+    # Fixed validation lattice: one point at the center of each spatial cell.
+    # Two cells per axis gives 8 locations throughout the volume, independent
+    # of training sampling. Increase to 3 (27 points) if memory permits.
+    val_points_per_axis = 2
+    val_spatial_idx = tf.constant(
+        make_validation_spatial_indices(image_shape, val_points_per_axis),
+        dtype=tf.int32,
+    )
+    N_val_sample_xyz = val_points_per_axis ** 3
 
     # -----------------------------
     # Run metadata / experiment info
@@ -197,6 +225,7 @@ def main():
     print(f"Volume size (x,y,z)  : ({Nx}, {Ny}, {Nz})")
     print(f"Timesteps (Nt)       : {pde.Nt}")
     print(f"N_sample per volume  : {N_sample_xyz}")
+    print(f"Validation spatial points: {N_val_sample_xyz} (fixed lattice)")
     print("-"*60)
     print(f"Train examples       : {n_train}")
     print(f"Validation examples  : {n_val}")
@@ -211,6 +240,7 @@ def main():
     print("-"*60)
     print(f"Causal               : {pde.causal}")
     print(f"Causal eps           : {pde.causal_eps}")
+    print("Validation residual : ordinary MSE (no causal time weights)")
     print("-"*60)
     print(f"Loss weight - res    : {pde.weight_res}")
     print(f"Loss weight - ic     : {pde.weight_ic}")
@@ -225,16 +255,37 @@ def main():
 
     train_history = []
     val_history = []
-    best_ckpt_path = None
+
+    if resume_checkpoint:
+        status = ckpt.restore(resume_checkpoint)
+        status.assert_existing_objects_matched()
+
+        print(f"✅ Checkpoint restored: {resume_checkpoint}")
+        print(f"Optimizer iterations: {int(optimizer.iterations.numpy())}")
+
+        resume_start_epoch = int(progress.epoch.numpy())
+        progress.best_path()  # Fail early if the protected best files were moved/deleted.
+        print(f"✅ Restored epoch: {resume_start_epoch}")
+        print(f"Best validation loss: {float(progress.best_val.numpy()):.6e}")
+        print(f"Patience used: {int(progress.epochs_no_improve.numpy())}/{patience}")
+        print(f"Continuing training from epoch {resume_start_epoch + 1}")
 
     B_train = train_set["query_coords"].shape[0]
 
-    print("\n🔁 Starting PINN training...\n")
+    print("\nStarting PINN training...\n")
     start_time = time.time()
 
-    for epoch in range(1, epochs + 1):
+    for epoch in range(resume_start_epoch + 1, epochs + 1):
+        if int(progress.epochs_no_improve.numpy()) >= patience:
+            print("Saved run already reached early stopping; exporting its best model.")
+            break
         epoch_start = time.time()
         epoch_loss = []
+        epoch_res_loss = []
+        epoch_ic_loss = []
+        epoch_bc_loss = []
+        epoch_res_per_t = []
+        epoch_causal_weights = []
 
         # TRAINING (batch size = 1 PDE, gremo cez vse IC-je)
         for b in range(B_train):
@@ -276,8 +327,19 @@ def main():
 
             metrics = trainer.train_step(batch)
             epoch_loss.append(float(metrics["loss"]))
+            epoch_res_loss.append(float(metrics["loss_res"]))
+            epoch_ic_loss.append(float(metrics["loss_ic"]))
+            epoch_bc_loss.append(float(metrics["loss_bc"]))
+            epoch_res_per_t.append(metrics["res_per_t"].numpy().mean(axis=0))
+            epoch_causal_weights.append(metrics["causal_weights"].numpy().mean(axis=0))
 
         train_loss = sum(epoch_loss) / len(epoch_loss)
+        train_res_loss = sum(epoch_res_loss) / len(epoch_res_loss)
+        train_ic_loss = sum(epoch_ic_loss) / len(epoch_ic_loss)
+        train_bc_loss = sum(epoch_bc_loss) / len(epoch_bc_loss)
+        # Average actual runtime diagnostics over all examples, not just the last call.
+        train_res_per_t = np.mean(epoch_res_per_t, axis=0)
+        train_causal_weights = np.mean(epoch_causal_weights, axis=0)
         train_history.append(train_loss)
 
 
@@ -285,6 +347,10 @@ def main():
         # VALIDATION (batch size = 1 PDE, gremo cez vse IC-je selected za validation)
         B_val = val_set["query_coords"].shape[0]
         val_loss_list = []
+        val_res_loss_list = []
+        val_ic_loss_list = []
+        val_bc_loss_list = []
+        val_res_per_t_list = []
 
         for b in range(B_val):
             batch = {
@@ -298,8 +364,8 @@ def main():
             T = pde.Nt
             H, W, Z = pde.H, pde.W, pde.Z
             Nxyz = H * W * Z
-            # sample spatial voxel indices torej samo range produces indices [0, 1, 2, 3, ..., 16*16*16], WE DONT SHUFFLE THEM LIKE IN TRAINING LOOP AMPAK OHRANJAMO ISTE INDEXE EVERY EPOCH
-            spatial_idx = tf.range(Nxyz)[:N_sample_xyz]
+            # Reuse the same distributed locations nasih query tock za validation across EPOCHS, TOREJ ISTE SAMPLED POINTS EVENLY DISTRIBUTED CEZ VOLUMENE SAMO DA SO VEDNO DRUGI VOLUMNI.
+            spatial_idx = val_spatial_idx
             # build indices across all timesteps
             idx_list = []
             for t in range(T):
@@ -310,51 +376,74 @@ def main():
             # gather those points
             batch["query_coords"] = tf.gather(query_coords, idx, axis=1)
 
-            metrics = trainer.val_step(batch)
+            # metrics = trainer.val_step(batch)
+            metrics = trainer.val_step(batch, seed=tf.constant([42, b], dtype=tf.int32)) # -> drugacni indicies cez b, torej cez examples, npr: Example 0 gets IC indices [152, 87, 930, ...], Example 1 gets IC indices [418, 26, 741, ...]
             val_loss_list.append(float(metrics["loss"]))
+            val_res_loss_list.append(float(metrics["loss_res"]))
+            val_ic_loss_list.append(float(metrics["loss_ic"]))
+            val_bc_loss_list.append(float(metrics["loss_bc"]))
+            val_res_per_t_list.append(metrics["res_per_t"].numpy().mean(axis=0))
 
         val_loss = sum(val_loss_list) / len(val_loss_list)
+        val_res_loss = sum(val_res_loss_list) / len(val_res_loss_list)
+        val_ic_loss = sum(val_ic_loss_list) / len(val_ic_loss_list)
+        val_bc_loss = sum(val_bc_loss_list) / len(val_bc_loss_list)
         val_history.append(val_loss)
+        val_res_per_t = np.mean(val_res_per_t_list, axis=0)
 
         epoch_end = time.time()
 
         if epoch % 10 == 0:
             print(
-                f"Epoch {epoch:4d} | "
-                f"train={train_loss:.4e} | "
-                f"val={val_loss:.4e} | "
-                f"time={epoch_end - epoch_start:.2f}s"
+                f"Epoch {epoch:4d} | time={epoch_end - epoch_start:.2f}s\n"
+                f"  residual mode: train={'causal' if pde.causal else 'ordinary MSE'}, "
+                f"val=ordinary MSE\n"
+                f"  train total={train_loss:.4e} | raw: "
+                f"res={train_res_loss:.4e}, ic={train_ic_loss:.4e}, bc={train_bc_loss:.4e}\n"
+                f"  train weighted: "
+                f"res={pde.weight_res * train_res_loss:.4e}, "
+                f"ic={pde.weight_ic * train_ic_loss:.4e}, "
+                f"bc={pde.weight_bc * train_bc_loss:.4e}\n"
+                f"  val   total={val_loss:.4e} | raw: "
+                f"res={val_res_loss:.4e}, ic={val_ic_loss:.4e}, bc={val_bc_loss:.4e}\n"
+                f"  val   weighted: "
+                f"res={pde.weight_res * val_res_loss:.4e}, "
+                f"ic={pde.weight_ic * val_ic_loss:.4e}, "
+                f"bc={pde.weight_bc * val_bc_loss:.4e}\n"
+                f"  train ordinary residual MSE={train_res_per_t.mean():.4e}\n"
+                f"  epoch-mean residual MSE [first, middle, last time]: "
+                f"train={train_res_per_t[0]:.4e}, {train_res_per_t[pde.Nt//2]:.4e}, {train_res_per_t[-1]:.4e}; "
+                f"val={val_res_per_t[0]:.4e}, {val_res_per_t[pde.Nt//2]:.4e}, {val_res_per_t[-1]:.4e}\n"
+                f"  epoch-mean training time weights [first, middle, last]: "
+                f"{train_causal_weights[0]:.4e}, {train_causal_weights[pde.Nt//2]:.4e}, {train_causal_weights[-1]:.4e}"
             )
-
-        # save every 50th epoch ampak v ckpt_path, the best model is saved v best_ckpt_path v early stopping delu
-        if epoch % 50 == 0:
-            ckpt_path = ckpt_manager.save()
-            print(f"Saved checkpoint: {ckpt_path}")
 
         # =======================
         # EARLY STOPPING + CKPT
         # =======================
-        if val_loss < best_val - min_delta:
-            best_val = val_loss
-            epochs_no_improve = 0
+        progress.record_epoch(epoch, val_loss, min_delta, best_ckpt_manager)
+        should_stop = int(progress.epochs_no_improve.numpy()) >= patience
 
-            if ckpt_manager:
-                best_ckpt_path = ckpt_manager.save()
-                # print(f"💾 Saved checkpoint: {ckpt_path}")
-        else:
-            epochs_no_improve += 1
-            if epochs_no_improve >= patience:
-                print(f"\n🛑 Early stopping at epoch {epoch}")
-                break
+        # Save only after the completed epoch's progress has been updated.
+        if epoch % 50 == 0 or should_stop or epoch == epochs:
+            ckpt_path = ckpt_manager.save(checkpoint_number=epoch)
+            print(f"Saved recovery checkpoint: {ckpt_path}")
+
+        if should_stop:
+            print(f"\n🛑 Early stopping at epoch {epoch}")
+            break
             
     print("\n✅ TRAINING COMPLETE YASS BITCH!\n")
    
 
-    # restore the latest checkpoint torej checkpoint kjer smo imeli najmanjsi val loss, zato da ne savamo modela po patience iteracijah
-    # restore best weights
-    if ckpt_manager.latest_checkpoint:
-        ckpt.restore(ckpt_manager.latest_checkpoint)
-        print(f"✅ Restored best checkpoint: {ckpt_manager.latest_checkpoint}")
+    # Restore the checkpoint recorded when validation loss was lowest. This is
+    # distinct from ``latest_checkpoint``, which may be a later periodic save.
+    best_ckpt_path = progress.best_path()
+    if best_ckpt_path:
+        ckpt.restore(best_ckpt_path)
+        print(f"Restored best checkpoint: {best_ckpt_path}")
+    else:
+        print("No best checkpoint was recorded; saving the final model weights.")
 
     total_time = time.time() - start_time
     print(f"\n Total training time: {total_time/60:.2f} minutes ({total_time:.1f} sec)")
