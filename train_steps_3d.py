@@ -1,5 +1,122 @@
 import tensorflow as tf
-from diffusion_3d import DiffusionPDE
+from diffusion_3d import DiffusionPDE, SteadyStateDiffusionPDE
+
+
+class SteadyStatePINTOTrainer:
+    """Train the spatial source-to-solution model with PDE and Robin losses.
+
+    Pass batches from generate_small_dataset_3d_steady_state. This class uses
+    all points supplied: subsample queries together with query_source_indices,
+    and boundary points together with bc_normals, before calling a step.
+    Validation uses the supplied points unchanged, so fixed batches give fixed
+    validation locations. There is no time sampling or initial-condition loss.
+    """
+
+    # isto 
+    def __init__(self, model, optimizer, pde: SteadyStateDiffusionPDE):
+        self.model = model
+        self.optimizer = optimizer
+        self.pde = pde
+
+    # dodali internal metodo ki jo klicemo potem v train step
+    def _losses(self, batch, training):
+        solution_coords_QUERIES = batch["query_coords"]
+        source_coords_KEYS = batch["source_coords"]
+        source_VALUES = batch["source_values"]
+        query_source_indices = batch["query_source_indices"]
+        bc_coords = batch["bc_coords"]
+        bc_normals = batch["bc_normals"]
+
+        tf.debugging.assert_shapes([
+            (solution_coords_QUERIES, ("B", "Nq", 3)),
+            (query_source_indices, ("B", "Nq")),
+            (source_coords_KEYS, ("B", "Ns", 3)),
+            (source_VALUES, ("B", "Ns", 1)),
+            (bc_coords, ("B", "Nb", 3)),
+            (bc_normals, ("B", "Nb", 3)),
+        ])
+        tf.debugging.assert_positive(tf.shape(solution_coords_QUERIES)[1])
+        tf.debugging.assert_positive(tf.shape(bc_coords)[1])
+
+        # CHANGED: select S from the ONE source array, separately per example.
+        # Indices must track query subsampling/reordering, not key subsampling.
+        source_for_residual = tf.gather(
+            source_VALUES, query_source_indices, axis=1, batch_dims=1
+        )
+        Nq = tf.shape(solution_coords_QUERIES)[1]
+        coords = tf.concat([solution_coords_QUERIES, bc_coords], axis=1)
+        x, y, z = [coords[..., i:i+1] for i in range(3)]
+
+        # CHANGED: nested spatial tapes replace derivatives with respect to time.
+        # The outer parameter tape in train_step differentiates through these
+        # derivatives, so the PDE loss can update the neural network weights.
+        with tf.GradientTape(persistent=True, watch_accessed_variables=False) as second:
+            second.watch([x, y, z]) # da mamo uxx, uyy, uzz
+            with tf.GradientTape(persistent=True, watch_accessed_variables=False) as first:
+                first.watch([x, y, z]) # da mamo ux, uy, uz
+                u = self.model([
+                    x, y, z,                        # query coords
+                    source_coords_KEYS[..., 0:1],   # x_source
+                    source_coords_KEYS[..., 1:2],   # y_source
+                    source_coords_KEYS[..., 2:3],   # z_source
+                    source_VALUES,                  # source values
+                ], training=training)
+
+            # u ima napovedi za vse tocke, kjer zelimo resitev
+            # tuki mamo posebi recimo za du/dx mamo posebi gardient(u,x) ker prej smo imel pa grads_all = tape.gradient(u_all, coords_all) in smo pol extractal u_x = grads_all[..., 0:1], meh basuically same shit
+            u_x = first.gradient(u, x, unconnected_gradients=tf.UnconnectedGradients.ZERO) # ce dve spremenljivki nista odvisni eni od druge npr du/dz tf vrze none, tuki mu z nconnected_gradients=tf.UnconnectedGradients.ZERO damo da vrze zero instead
+            u_y = first.gradient(u, y, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+            u_z = first.gradient(u, z, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+            u_x_int = u_x[:, :Nq, :] # vzamemo samo interior points za second order derivatives torej
+            u_y_int = u_y[:, :Nq, :] # keep every batch example, keep only the first Nq points: the interior and keep the derivative value
+            u_z_int = u_z[:, :Nq, :]
+            
+        del first
+        u_xx = second.gradient(u_x_int, x, unconnected_gradients=tf.UnconnectedGradients.ZERO)[:, :Nq, :]
+        u_yy = second.gradient(u_y_int, y, unconnected_gradients=tf.UnconnectedGradients.ZERO)[:, :Nq, :]
+        u_zz = second.gradient(u_z_int, z, unconnected_gradients=tf.UnconnectedGradients.ZERO)[:, :Nq, :]
+        del second
+        
+        loss_res = self.pde.residual_loss(   # D * (u_xx + u_yy + u_zz) + delta_a * u - source_values
+            u[:, :Nq, :], u_xx, u_yy, u_zz, source_for_residual 
+        )
+
+        # Robin loss needs values AND signed normal derivatives.
+        loss_bc = self.pde.bc_loss(   #  u + beta * du/dn
+            u[:, Nq:, :], u_x[:, Nq:, :], u_y[:, Nq:, :], u_z[:, Nq:, :], bc_normals,
+        )
+
+        total_loss = self.pde.weight_res * loss_res + self.pde.weight_bc * loss_bc
+
+
+        tf.debugging.assert_all_finite(total_loss, "Non-finite steady-state loss")
+        return {"loss": total_loss, "loss_res": loss_res, "loss_bc": loss_bc}
+
+    @tf.function
+    def train_step(self, batch):
+        with tf.GradientTape() as parameter_tape:
+            metrics = self._losses(batch, training=True)
+
+        # BACKWARD PASS 
+        gradients = parameter_tape.gradient(metrics["loss"], self.model.trainable_variables)
+        
+        for gradient in gradients:
+            if gradient is None:
+                raise ValueError("A model variable is disconnected from the steady-state loss.")
+            tf.debugging.assert_all_finite(gradient, "Non-finite steady-state gradient")
+
+        self.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
+        return metrics
+
+    @tf.function
+    def val_step(self, batch):
+        # Spatial derivatives are still needed, but no optimizer update is made.
+        return self._losses(batch, training=False)
+
+
+
+
+
 
 class PINTOTrainer:
     def __init__(self, model, optimizer, pde: DiffusionPDE):

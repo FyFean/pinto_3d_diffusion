@@ -207,7 +207,99 @@ def generate_small_dataset_3d(batch_size=5, H=16, W=16, D=16, T=10):
 
 
 
-import numpy as np
+def evaluate_gaussian_source_3d(coords, source_params):
+    """Evaluate one source at arbitrary (..., 3) coordinates.
+
+    source_params = [center_x, center_y, center_z, sigma, amplitude].
+    Amplitude is the peak strength, not the total integrated source power.
+    ce mamo source_params = [0.5, 0.5, 0.5, 0.15, 1.0] potem the Gaussian is centered in the middle of your normalized domain, has standard deviation 0.15, and reaches a maximum of 1.0
+    """
+    coords = np.asarray(coords, dtype=np.float32)
+    params = np.asarray(source_params, dtype=np.float32)
+
+    if coords.shape[-1] != 3 or params.shape != (5,):
+        raise ValueError("Expected coordinates (..., 3) and source_params (5,).")
+    if params[3] <= 0:
+        raise ValueError("Gaussian sigma must be positive.")
+    
+    distance_sq = np.sum((coords - params[:3]) ** 2, axis=-1, keepdims=True)
+    return (params[4] * np.exp(-distance_sq / (2 * params[3] ** 2))).astype("float32")
+
+
+def generate_small_dataset_3d_steady_state(batch_size=5, H=16, W=16, D=16, seed=None):
+    """Generate Gaussian source fields on [0, 1]^3, without solution labels.
+
+    D is the grid depth, NOT the diffusion coefficient.
+    Every returned array has a leading batch dimension, for the existing loader.
+    Volume flattening follows the old (H, W, D) ordering.
+    """
+    if any(not isinstance(n, (int, np.integer)) or n < 3 for n in (H, W, D)):
+        raise ValueError("Each grid dimension must be an integer >= 3.")
+    if not isinstance(batch_size, (int, np.integer)) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer.")
+    rng = np.random.default_rng(seed)
+    axes = [np.linspace(0, 1, n, dtype=np.float32) for n in (W, H, D)]
+
+    xx, yy, zz = np.meshgrid(*axes, indexing="xy")
+
+    # KEYS: Where the Gaussian source is sampled (previously IC coords).
+    source_coords_KEYS = np.stack([xx, yy, zz], axis=-1).reshape(-1, 3)
+
+
+    # QUERIES: positions where we ask the model to predict the solution u but only the INTERIOR!!, without time blocks. torej ce mamo 16x16x16 potem coveramo smao 14x14x14 za pde
+    # Queries select interior entries of the source grid. Keep their indices so the PDE loss can select from source_VALUES instead of storing S twice.
+    # torej tuki mamo samo indexe za interior tocke na katerih zelimo resitev, torej ker na robovih ne mamo potem za source values [0.1, 0.2, 0.1, 0.4, 0.1] -> indexe [1,2,3] brez robnih
+    query_source_indices = np.arange(H * W * D, dtype=np.int32).reshape(H, W, D)[
+        1:-1, 1:-1, 1:-1
+    ].reshape(-1)
+
+    solution_coords_QUERIES = source_coords_KEYS[query_source_indices]
+
+    # check:
+    # explicit outward normals prepare for a Robin boundary loss.
+    # Sample each face away from edges/corners, where the normal is ambiguous.
+    faces, normals = [], []
+    for axis in range(3):
+        other_axes = [i for i in range(3) if i != axis]
+        a, b = np.meshgrid(*(axes[i][1:-1] for i in other_axes), indexing="ij")
+        for side, sign in ((0.0, -1.0), (1.0, 1.0)):
+            face = np.empty((a.size, 3), dtype=np.float32)
+            face[:, axis] = side
+            face[:, other_axes[0]] = a.ravel()
+            face[:, other_axes[1]] = b.ravel()
+            normal = np.zeros_like(face)
+            normal[:, axis] = sign
+            faces.append(face)
+            normals.append(normal)
+
+    source_params = np.column_stack([
+        rng.uniform(0.2, 0.8, size=(batch_size, 3)),
+        rng.uniform(0.10, 0.25, size=batch_size),
+        rng.uniform(0.5, 1.5, size=batch_size),
+    ]).astype("float32")
+
+    def repeat(coords):
+        return np.repeat(coords[None, ...], batch_size, axis=0)
+
+    # VALUES: The actual Gaussian values, evaluated at the keys torej kordinatah sourca
+    source_VALUES = np.stack([
+        evaluate_gaussian_source_3d(source_coords_KEYS, p) for p in source_params
+    ])
+
+    # Dictionary names stay compatible with the loader/model input convention.
+    return {
+        "source_coords": repeat(source_coords_KEYS),  # KEYS: (B, H*W*D, 3)
+        "source_values": source_VALUES,  # VALUES: (B, H*W*D, 1)
+        "query_coords": repeat(solution_coords_QUERIES),  # QUERIES: (B, (H-2)*(W-2)*(D-2), 3)
+        # One stored source field: source_VALUES[b, query_source_indices] gives
+        # S at that example's queries. Subsample these indices with the queries.
+        "query_source_indices": repeat(query_source_indices),  # (B, Nq), integers
+        
+        "source_params": source_params,  # (B, 5)  # Keep parameters to evaluate S analytically at future off-grid queries.
+        "bc_coords": repeat(np.concatenate(faces, axis=0)),
+        "bc_normals": repeat(np.concatenate(normals, axis=0)),
+    }
+
 
 def split_pinto_dataset(
         batch_np,
@@ -228,11 +320,17 @@ def split_pinto_dataset(
     assert abs((train_ratio + val_ratio + test_ratio) - 1.0) < 1e-6, \
         "Ratios must sum to 1.0"
 
-    B = batch_np["ic_coords"].shape[0]
+    # CHANGED: both transient IC datasets and steady-state source datasets split
+    # by samoke, not by spatial point, preventing source leakage across splits.
+    B = batch_np["query_coords"].shape[0] # prej je bilo B = batch_np["ic_coords"].shape[0], torje je prestel kok IC gaussov mas, zdj pa presteje kok sourcov mas, ker vzamemo prvo dimenzijo torej [batch, x*y*z, 3], dela tudi s prejsno kodo ker mamo isto [batch, x*y*z*t, 3]
 
     # Generate shuffled indices so splitting is random
     idx = np.arange(B) # ustvarimo tok indexov kot imamo IC-jev, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    np.random.shuffle(idx) # permutiramo ta seznam 
+    # CHANGED: honor an explicit split seed; preserve old behavior without one.
+    if seed is None:
+        np.random.shuffle(idx)
+    else:
+        np.random.default_rng(seed).shuffle(idx)
 
     # Compute splits
     n_train = int(train_ratio * B) # iz tega permutiranga seznama vzamemo 0.7*10=7 training examplov,...

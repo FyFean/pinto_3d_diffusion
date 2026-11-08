@@ -1,3 +1,113 @@
+## Steady-state dataset (new, separate from transient training)
+
+Generate source fields without time or initial-condition labels:
+
+```python
+import numpy as np
+from datasets import generate_small_dataset_3d_steady_state, split_pinto_dataset
+
+batch = generate_small_dataset_3d_steady_state(
+    batch_size=40, H=32, W=32, D=32, seed=42,
+)
+np.savez("saved_dataset/steady_state_gaussian_sources.npz", **batch)
+train_set, val_set, test_set = split_pinto_dataset(
+    batch, seed=42,
+    save_path="saved_dataset/steady_state_gaussian_sources_splits.npz",
+)
+```
+
+Here `D` means grid depth, not the PDE diffusion coefficient. The source spans
+the full grid; query points are interior only. Source values are stored only
+once: `batch["source_values"][b, batch["query_source_indices"][b]]` selects S at
+example b's query points. Subsample `query_source_indices` together with
+`query_coords`. `source_params` stores center x/y/z, width, and peak amplitude
+for analytical source evaluation at new points. `bc_normals` contains outward
+unit normals at face samples excluding edges/corners.
+
+These are source data, not solution labels. Use the new steady-state model
+builder; the existing training scripts and `datasets.py` main still run the
+transient problem. The steady-state trainer can now run individual steps:
+
+```python
+import tensorflow as tf
+from model_3d import build_pinto_model_3d_steady_state
+from diffusion_3d import SteadyStateDiffusionPDE
+from train_steps_3d import SteadyStatePINTOTrainer
+
+# Small demonstration batch; choose physical coefficients/scaling for your study.
+small_batch = generate_small_dataset_3d_steady_state(batch_size=1, H=4, W=4, D=4, seed=42)
+model = build_pinto_model_3d_steady_state(embed_dim=8, num_heads=2)
+pde = SteadyStateDiffusionPDE(D=0.1, delta_a=0.01, robin_beta=0.2)
+trainer = SteadyStatePINTOTrainer(model, tf.keras.optimizers.Adam(1e-4), pde)
+batch_tf = {k: tf.convert_to_tensor(v) for k, v in small_batch.items()}
+train_metrics = trainer.train_step(batch_tf)
+val_metrics = trainer.val_step(batch_tf)  # demonstration only; use held-out sources for validation
+```
+
+Both methods return `loss`, `loss_res`, and `loss_bc`. The trainer uses all
+supplied points and keeps source conditioning fixed when differentiating query
+coordinates. For larger grids, subsample queries and boundary points using
+the paired arrays described above.
+
+Run the full steady-state epoch loop with:
+
+```bash
+python train_diffusion_3d_steady_state.py
+```
+
+For a small workflow check:
+
+```bash
+python train_diffusion_3d_steady_state.py --epochs 2 --examples 10 --grid-size 4 --num-queries 3 --num-boundary 6 --embed-dim 8
+```
+
+Use `--help` for coefficients, loss weights, and sampling options. To load an
+existing steady-state dataset, supply both `--dataset PATH` and `--splits PATH`.
+Each run creates a unique directory under `saved_models/steady_state` containing
+configuration, loss history, fixed validation points, and `best.keras` with
+its best epoch/validation loss in `best.json`. Generated datasets and splits
+are saved there too. `best.keras` is an inference/model-selection export;
+optimizer resume support is not implemented. Test sources are held out from
+training and model selection. Physics losses alone do not measure solution error.
+
+The independent steady-state numerical reference is now available:
+
+```python
+from numerical_steady_state_solver import numerical_steady_state_solver
+
+# Match this shape to the H, W, D used when generating the dataset.
+source_volume = batch["source_values"][0].reshape(32, 32, 32)
+reference = numerical_steady_state_solver(
+    source_volume, D=0.1, delta_a=0.01, robin_beta=0.2,
+)
+```
+
+Use exactly the model run's recorded diffusion, absorption, and Robin
+coefficients. Input/output ordering is `(H, W, Z)` on `[0,1]^3`, including
+boundary nodes. The solver uses sparse finite differences with Robin ghost
+samples eliminated, including contributions from all meeting faces at edges
+and corners. It solves a linear system directly; no time steps or initial
+condition are needed. Direct sparse solves can use substantial memory on
+large grids. Model/reference comparison and plotting remain a separate step.
+
+Check the solver with:
+
+```bash
+python -m unittest -v test_numerical_steady_state_solver.py
+```
+
+Visualize one generated Gaussian and its numerical solution with:
+
+```bash
+python visualize_steady_state_sample.py
+```
+
+The figure and full 3D arrays are saved under `results/steady_state_sample/`.
+Add `--show` for an interactive window, or use `--diffusion`, `--absorption`,
+`--robin-beta`, `--grid-size`, and `--seed` to change the example. The two rows
+show the source and solution at matching slice positions, with separate color
+scales. This example does not load a trained neural model.
+
 1. you run this mac vesrion of code with pyhton environment that you created (ne conda) in sicer to activate it you run:
 source ~/Desktop/mag\ 2.letnik/Magisterska/pinto_public_repo/pinto_env/bin/activate
 you start training with (ni treba python3.10 ker mas ti ze python virtual env): 

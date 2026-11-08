@@ -207,3 +207,55 @@ def build_pinto_model_3d(embed_dim=64, num_heads=2):
         outputs=output,
         name="pinto_diffusion_operator_3d",
     )
+
+
+def build_pinto_model_3d_steady_state(embed_dim=64, num_heads=2):
+    """Map (x, y, z, x_source, y_source, z_source, source_values) to u(x, y, z).
+
+    Each query input has shape (B, Nq, 1); each source input has shape
+    (B, Ns, 1). Nq and Ns may differ. Source coordinates and values must
+    describe the same ordered samples of the volume field S.
+
+    This builder changes the model inputs only. The steady-state residual,
+    coefficients, boundary conditions, and dataset belong in the PDE/trainer.
+    """
+    # ni t-ja
+    x_in = layers.Input(shape=(None, 1), name="x")
+    y_in = layers.Input(shape=(None, 1), name="y")
+    z_in = layers.Input(shape=(None, 1), name="z")
+
+    # x,y,z so coordinates of the source, source_in so values of the source
+    # There is no t_source: S is a continuously active, time-independent field.
+    xs_in = layers.Input(shape=(None, 1), name="x_source")
+    ys_in = layers.Input(shape=(None, 1), name="y_source")
+    zs_in = layers.Input(shape=(None, 1), name="z_source")
+    source_in = layers.Input(shape=(None, 1), name="source_values")
+
+    # FourierEmbedding already infers its input dimension; no helper change needed.
+    query = layers.Concatenate()([x_in, y_in, z_in])  # (B, Nq, 3) nimamo vec casa
+    query = fourier_embedding(query, num_frequencies=16, scale=5.0) #isto 
+    query = dense_mlp(query, [embed_dim, embed_dim], "query_enc")   #isto
+
+    key = layers.Concatenate()([xs_in, ys_in, zs_in])  # (B, Ns, 3) ni vec casa, ostalo isto
+    key = fourier_embedding(key, num_frequencies=16, scale=5.0)
+    key = dense_mlp(key, [embed_dim, embed_dim], "key_enc")
+
+    # These are conditioning inputs, NOT targets requiring u(x) = S(x).
+    val = dense_mlp(source_in, [embed_dim, embed_dim], "val_enc") #namest u ob casu t=0, mamo zdj source_in
+
+    # Same attention, skip connection, and decoder as the transient 3D model.
+    attn = layers.MultiHeadAttention(
+        num_heads=num_heads,
+        key_dim=embed_dim,
+        name="cross_attention",
+    )(query=query, key=key, value=val)
+    skip = layers.Add()([query, attn])
+    hidden = dense_mlp(skip, [embed_dim], "post_attn_mlp")
+    # Keep the linear output: steady-state amplitudes need not lie in [0, 1].
+    output = layers.Dense(1, name="u")(hidden)
+
+    return tf.keras.Model(
+        inputs=[x_in, y_in, z_in, xs_in, ys_in, zs_in, source_in],
+        outputs=output,
+        name="pinto_diffusion_operator_3d_steady_state",
+    )
