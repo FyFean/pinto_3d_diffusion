@@ -76,7 +76,7 @@ def main():
         D=0.1,
         weight_res=3.5,
         weight_ic=3000.0,
-        weight_bc=0.01,
+        weight_bc=0.1,
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
@@ -94,7 +94,7 @@ def main():
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual"
+    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual_bc_w_bigger_01"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:
