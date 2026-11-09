@@ -166,7 +166,10 @@ def main():
     ##### BUILD MODEL AND TRAINER ######
 
 
-    model = build_pinto_model_3d_steady_state(args.embed_dim, args.num_heads)
+    # Seed the query/key Fourier projections as well as the global initializers.
+    model = build_pinto_model_3d_steady_state(
+        args.embed_dim, args.num_heads, seed=args.seed,
+    )
     
     trainer = SteadyStatePINTOTrainer(model, tf.keras.optimizers.Adam(args.learning_rate), pde)
 

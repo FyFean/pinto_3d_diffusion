@@ -62,6 +62,12 @@ python train_diffusion_3d_steady_state.py --epochs 2 --examples 10 --grid-size 4
 ```
 
 Use `--help` for coefficients, loss weights, and sampling options. To load an
+existing model for evaluation, keep using `load_model`: Fourier projections
+are saved non-trainable weights and are restored with the model. New training
+runs now seed the query Fourier embedding with `--seed` and the key embedding
+with `--seed + 1`, making those projections repeatable between runs. Query and
+key embeddings are intentionally distinct. Older saved models remain usable.
+To load an
 existing steady-state dataset, supply both `--dataset PATH` and `--splits PATH`.
 Each run creates a unique directory under `saved_models/steady_state` containing
 configuration, loss history, fixed validation points, and `best.keras` with

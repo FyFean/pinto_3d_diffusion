@@ -209,12 +209,16 @@ def build_pinto_model_3d(embed_dim=64, num_heads=2):
     )
 
 
-def build_pinto_model_3d_steady_state(embed_dim=64, num_heads=2):
+def build_pinto_model_3d_steady_state(embed_dim=64, num_heads=2, seed=42):
     """Map (x, y, z, x_source, y_source, z_source, source_values) to u(x, y, z).
 
     Each query input has shape (B, Nq, 1); each source input has shape
     (B, Ns, 1). Nq and Ns may differ. Source coordinates and values must
     describe the same ordered samples of the volume field S.
+
+    seed fixes the Fourier projections when building a new model. Query and
+    key embeddings use separate seeds; they are reproducible, not identical.
+    Saved models restore their actual projections regardless of builder defaults.
 
     This builder changes the model inputs only. The steady-state residual,
     coefficients, boundary conditions, and dataset belong in the PDE/trainer.
@@ -233,11 +237,13 @@ def build_pinto_model_3d_steady_state(embed_dim=64, num_heads=2):
 
     # FourierEmbedding already infers its input dimension; no helper change needed.
     query = layers.Concatenate()([x_in, y_in, z_in])  # (B, Nq, 3) nimamo vec casa
-    query = fourier_embedding(query, num_frequencies=16, scale=5.0) #isto 
+    # CHANGED: default_rng(None) ignores the run's global seed. Seed each
+    # embedding explicitly so rebuilding a run uses the same fixed frequencies.
+    query = fourier_embedding(query, num_frequencies=16, scale=5.0, seed=seed)
     query = dense_mlp(query, [embed_dim, embed_dim], "query_enc")   #isto
 
     key = layers.Concatenate()([xs_in, ys_in, zs_in])  # (B, Ns, 3) ni vec casa, ostalo isto
-    key = fourier_embedding(key, num_frequencies=16, scale=5.0)
+    key = fourier_embedding(key, num_frequencies=16, scale=5.0, seed=seed + 1)
     key = dense_mlp(key, [embed_dim, embed_dim], "key_enc")
 
     # These are conditioning inputs, NOT targets requiring u(x) = S(x).
