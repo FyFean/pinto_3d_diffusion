@@ -297,7 +297,7 @@ def main():
     if not np.isfinite(prediction).all():
         raise ValueError("PINTO produced NaN or infinite values.")
 
-    # Calculate errors
+    # Calculate errors run_20261108_211751_076610
     metrics = calculate_metrics(reference, prediction)
 
     metrics.update({
