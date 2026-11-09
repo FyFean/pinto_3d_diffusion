@@ -49,17 +49,22 @@ def load_test_source(run_dir, config, sample_index):
         dataset_path = Path(config["dataset"])
         split_path = Path(config["splits"])
 
-    # Find which original dataset example belongs to the test set
+    # A single-source fitting run has no held-out test set. Evaluate its training
+    # source explicitly, without calling the result a generalization test.
     with np.load(split_path) as splits:
-        test_indices = splits["idx_test"]
+        if config.get("single_source", False):
+            test_indices = splits["idx_train"]
+        else:
+            test_indices = splits["idx_test"]
 
         if sample_index < 0 or sample_index >= len(test_indices):
             raise ValueError("Invalid test sample index.")
 
         source_index = int(test_indices[sample_index])
 
-        if source_index in splits["idx_train"] or source_index in splits["idx_val"]:
-            raise ValueError("Test source also appears in training or validation.")
+        if not config.get("single_source", False):
+            if source_index in splits["idx_train"] or source_index in splits["idx_val"]:
+                raise ValueError("Test source also appears in training or validation.")
 
     # Load that source's coordinates and values
     with np.load(dataset_path) as dataset:
@@ -268,7 +273,10 @@ def main():
         coordinates, source_values
     )
 
-    print(f"Evaluating test source {source_index}")
+    if config.get("single_source", False):
+        print(f"Evaluating fitted training source {source_index}; NOT a held-out test.")
+    else:
+        print(f"Evaluating test source {source_index}")
 
     # Numerical ground truth
     reference = numerical_steady_state_solver(
@@ -293,6 +301,7 @@ def main():
     metrics = calculate_metrics(reference, prediction)
 
     metrics.update({
+        "evaluation_mode": "single_source_fit" if config.get("single_source", False) else "held_out_test",
         "test_sample_index": args.sample_index,
         "dataset_source_index": source_index,
         "grid_shape": list(shape),
@@ -303,6 +312,8 @@ def main():
 
     # Create output directory
     output_dir = run_dir / "evaluation" / f"test_sample_{args.sample_index}"
+    if config.get("single_source", False):
+        output_dir = run_dir / "evaluation" / "single_source_fit"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Save metrics

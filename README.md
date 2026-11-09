@@ -110,6 +110,20 @@ scales. This example does not load a trained neural model.
 
 Evaluate a trained steady-state model on one held-out test source:
 
+For a diagnostic fit of just ONE source, start on a small grid:
+
+```bash
+python train_diffusion_3d_steady_state.py --single-source --grid-size 8 --epochs 500 --patience 500 --weight-res 1.0 --weight-bc 1.0
+```
+
+This mode generates one Gaussian, uses all interior/boundary points, and
+monitors the same training source. It has no independent validation/test set.
+One epoch gives one optimizer update, whereas the 28-source run gave 28.
+`zero_baseline.json` records the loss of predicting zero. Use the evaluation
+command below to compare the fitted source with the numerical solver; in this
+mode results go under `evaluation/single_source_fit/` and are labeled as a fit
+diagnostic. For ordinary runs the evaluation uses a held-out test source.
+
 ```bash
 python evaluate_steady_state.py saved_models/steady_state/run_YOUR_RUN_FOLDER
 ```

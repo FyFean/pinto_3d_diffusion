@@ -18,11 +18,15 @@ def sample_points(example, rng, num_queries, num_boundary):
      keep ALL source keys/values, subsample samo query coords and bc coords
      ter potem izberemo tudi corresponding query_source_indices and bc_normals"""
     batch = dict(example)
+    # In the single-source diagnostic, counts cover the complete grid. Keep its
+    # order and use every point instead of drawing a new random subset.
     for coords_key, paired_key, count in (
         ("query_coords", "query_source_indices", num_queries),
         ("bc_coords", "bc_normals", num_boundary),
     ):
         total = example[coords_key].shape[1]
+        if count >= total:
+            continue
         indices = rng.choice(total, size=min(count, total), replace=False)
         batch[coords_key] = example[coords_key][:, indices]
         batch[paired_key] = example[paired_key][:, indices]
@@ -36,6 +40,8 @@ def parse_args():
     # [0,1]^3; choose physical units/scaling before interpreting rendered results.
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--examples", type=int, default=20)
+    parser.add_argument("--single-source", action="store_true",
+                        help="Fit one Gaussian using all points; monitoring reuses the training source")
     parser.add_argument("--grid-size", type=int, default=16)
     parser.add_argument("--num-queries", type=int, default=128)
     parser.add_argument("--num-boundary", type=int, default=96)
@@ -62,7 +68,11 @@ def parse_args():
         parser.error("--learning-rate must be finite and positive")
     if (args.dataset is None) != (args.splits is None):
         parser.error("Supply both --dataset and --splits, or neither")
-    if args.dataset is None and args.examples < 10:
+    if args.single_source:
+        if args.dataset is not None:
+            parser.error("--single-source currently generates its own Gaussian; omit --dataset/--splits")
+        args.examples = 1
+    elif args.dataset is None and args.examples < 10:
         parser.error("Use at least 10 examples for nonempty train/validation/test splits")
     return args
 
@@ -98,17 +108,34 @@ def main():
         )
         np.savez_compressed(run_dir / "dataset.npz", **data)
 
-        train_set, val_set, test_set = split_pinto_dataset(
-            data,
-            seed=args.seed,
-            save_path=str(run_dir / "splits.npz"),
-        )
+        if args.single_source:
+            # DIAGNOSTIC ONLY: can the model fit ONE source at all? Monitoring
+            # deliberately reuses that source, so this is not a generalization test.
+            train_set = data
+            val_set = data
+            test_set = {key: value[:0] for key, value in data.items()}
+            np.savez(
+                run_dir / "splits.npz",
+                idx_train=np.array([0]), idx_val=np.array([0]),
+                idx_test=np.array([], dtype=np.int64),
+            )
+            args.num_queries = data["query_coords"].shape[1]
+            args.num_boundary = data["bc_coords"].shape[1]
+            print("Single-source fitting: all points; monitoring uses the SAME source; no test split.", flush=True)
+        else:
+            train_set, val_set, test_set = split_pinto_dataset(
+                data,
+                seed=args.seed,
+                save_path=str(run_dir / "splits.npz"),
+            )
     else:
 
         train_set, val_set, test_set = load_pinto_dataset(args.dataset, args.splits)
 
     # Check that every split contains examples, shape[0] je kok mamo examples
     for name, subset in (("train", train_set), ("validation", val_set), ("test", test_set)):
+        if args.single_source and name == "test":
+            continue
         if subset["query_coords"].shape[0] == 0:
             raise ValueError(f"The {name} split is empty.")
 
@@ -125,6 +152,15 @@ def main():
         test_examples=len(test_set["query_coords"]),
     )
     (run_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+    if args.single_source:
+        # Zero solves the homogeneous boundary condition but leaves residual -S.
+        # Log this baseline so a shrinking loss cannot hide a near-zero collapse.
+        indices = data["query_source_indices"][0]
+        zero_baseline = args.weight_res * float(np.mean(data["source_values"][0, indices]**2))
+        (run_dir / "zero_baseline.json").write_text(json.dumps(
+            {"loss": zero_baseline, "description": "u=0 on the full single-source grid"}, indent=2,
+        ) + "\n")
+        print(f"Zero-prediction loss baseline: {zero_baseline:.6g}", flush=True)
     
 
     ##### BUILD MODEL AND TRAINER ######
