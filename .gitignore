@@ -6,3 +6,4 @@ checkpoints/
 slicer_frames*/
 napari_export
 __pycache__/
+prediction_analysis/
