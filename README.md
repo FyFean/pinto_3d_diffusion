@@ -108,6 +108,22 @@ Add `--show` for an interactive window, or use `--diffusion`, `--absorption`,
 show the source and solution at matching slice positions, with separate color
 scales. This example does not load a trained neural model.
 
+Evaluate a trained steady-state model on one held-out test source:
+
+```bash
+python evaluate_steady_state.py saved_models/steady_state/run_YOUR_RUN_FOLDER
+```
+
+The script loads `best.keras` and its recorded coefficients, solves the same
+source numerically, and predicts the entire grid in small chunks. It prints
+relative L2, maximum absolute, and mean absolute errors. Results are saved
+under the run's `evaluation/test_sample_0/` directory: `metrics.json`,
+`volumes.npz`, and `comparison.png`. The plot shows matching source, reference,
+prediction, and error slices; reference/prediction share their color scale.
+Use `--sample-index 1` for the second test source and `--chunk-size 64` to
+reduce prediction memory. This evaluates one source per invocation, not the
+whole test set. Errors are relative to the finite-grid numerical reference.
+
 1. you run this mac vesrion of code with pyhton environment that you created (ne conda) in sicer to activate it you run:
 source ~/Desktop/mag\ 2.letnik/Magisterska/pinto_public_repo/pinto_env/bin/activate
 you start training with (ni treba python3.10 ker mas ti ze python virtual env): 
