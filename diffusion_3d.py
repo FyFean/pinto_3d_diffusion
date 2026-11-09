@@ -39,8 +39,9 @@ class SteadyStateDiffusionPDE:
     def residual_loss(self, u, u_xx, u_yy, u_zz, source_values):
         """Mean squared residual; all inputs have matching shape (B, Nq, 1).
 
-        source_values is selected from the ONE stored source field using
-        query_source_indices. It is S at the queries, not a target for u.
+        source_values is S at the queries, not a target for u. The trainer
+        obtains it by grid lookup or analytical Gaussian evaluation, depending
+        on whether queries lie on the source grid or at continuous positions.
         """
         tf.debugging.assert_shapes([
             (v, ("B", "Nq", 1)) for v in (u, u_xx, u_yy, u_zz, source_values)

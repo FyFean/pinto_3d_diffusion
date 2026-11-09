@@ -122,10 +122,18 @@ For a diagnostic fit of just ONE source, start on a small grid:
 python train_diffusion_3d_steady_state.py --single-source --grid-size 8 --epochs 500 --patience 500 --weight-res 1.0 --weight-bc 1.0
 ```
 
-This mode generates one Gaussian, uses all interior/boundary points, and
-monitors the same training source. It has no independent validation/test set.
+This mode generates one Gaussian and samples new continuous interior/face
+positions each update. `--num-queries` and `--num-boundary` control the counts
+(defaults 128 and 96); `--grid-size` controls the fixed source key/value grid.
+Monitoring uses a separately sampled, fixed set of positions on the same
+source. It checks spatial accuracy, not generalization to new sources.
+There is no held-out source test set. Edges/corners remain excluded from
+face sampling; continuous sampling does not add their constraints.
 One epoch gives one optimizer update, whereas the 28-source run gave 28.
-`zero_baseline.json` records the loss of predicting zero. Use the evaluation
+`zero_baseline.json` records the loss of predicting zero at the fixed monitoring
+positions. Their coordinates/normals are stored in `validation_points.npz`;
+continuous queries have no `query_source_indices`. Gaussian forcing is
+evaluated analytically from `source_params`. Use the evaluation
 command below to compare the fitted source with the numerical solver; in this
 mode results go under `evaluation/single_source_fit/` and are labeled as a fit
 diagnostic. For ordinary runs the evaluation uses a held-out test source.

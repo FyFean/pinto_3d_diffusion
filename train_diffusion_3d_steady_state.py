@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from datasets import generate_small_dataset_3d_steady_state, load_pinto_dataset, split_pinto_dataset
+from datasets import (evaluate_gaussian_source_3d, generate_small_dataset_3d_steady_state,
+                      load_pinto_dataset, split_pinto_dataset)
 from diffusion_3d import SteadyStateDiffusionPDE
 from model_3d import build_pinto_model_3d_steady_state
 from train_steps_3d import SteadyStatePINTOTrainer
@@ -18,8 +19,7 @@ def sample_points(example, rng, num_queries, num_boundary):
      keep ALL source keys/values, subsample samo query coords and bc coords
      ter potem izberemo tudi corresponding query_source_indices and bc_normals"""
     batch = dict(example)
-    # In the single-source diagnostic, counts cover the complete grid. Keep its
-    # order and use every point instead of drawing a new random subset.
+    # Grid mode: if the requested count covers the grid, keep every point.
     for coords_key, paired_key, count in (
         ("query_coords", "query_source_indices", num_queries),
         ("bc_coords", "bc_normals", num_boundary),
@@ -34,6 +34,34 @@ def sample_points(example, rng, num_queries, num_boundary):
     return {key: tf.convert_to_tensor(value) for key, value in batch.items()}
 
 
+def sample_continuous_points(example, rng, num_queries, num_boundary):
+    """Move query/face positions while keeping the source keys and values fixed."""
+    batch = dict(example)
+    # Sample strictly inside the box, rather than choosing existing grid nodes.
+    epsilon = np.finfo(np.float32).eps
+    batch["query_coords"] = rng.uniform(
+        epsilon, 1 - epsilon, size=(1, num_queries, 3),
+    ).astype("float32")
+    # There is no grid index for a continuous query. Its S is calculated from
+    # source_params in the trainer; the source volume itself stays unchanged.
+    batch.pop("query_source_indices")
+
+    # Distribute samples over the six faces, with random positions on each face.
+    # Each face has a unique outward normal. Edges/corners are not sampled here.
+    face_ids = np.arange(num_boundary) % 6
+    rng.shuffle(face_ids)
+    boundary_coords = rng.uniform(epsilon, 1 - epsilon, size=(num_boundary, 3)).astype("float32")
+    boundary_normals = np.zeros_like(boundary_coords)
+    for point_index, face_id in enumerate(face_ids):
+        axis = face_id // 2
+        side = face_id % 2
+        boundary_coords[point_index, axis] = side
+        boundary_normals[point_index, axis] = -1 if side == 0 else 1
+    batch["bc_coords"] = boundary_coords[None, ...]
+    batch["bc_normals"] = boundary_normals[None, ...]
+    return {key: tf.convert_to_tensor(value) for key, value in batch.items()}
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     # Small starting configuration. Coefficients are illustrative parameters on
@@ -41,7 +69,7 @@ def parse_args():
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--examples", type=int, default=20)
     parser.add_argument("--single-source", action="store_true",
-                        help="Fit one Gaussian using all points; monitoring reuses the training source")
+                        help="Fit one Gaussian at changing continuous positions; fixed monitoring positions")
     parser.add_argument("--grid-size", type=int, default=16)
     parser.add_argument("--num-queries", type=int, default=128)
     parser.add_argument("--num-boundary", type=int, default=96)
@@ -135,9 +163,7 @@ def main():
                 idx_train=np.array([0]), idx_val=np.array([0]),
                 idx_test=np.array([], dtype=np.int64),
             )
-            args.num_queries = data["query_coords"].shape[1]
-            args.num_boundary = data["bc_coords"].shape[1]
-            print("Single-source fitting: all points; monitoring uses the SAME source; no test split.", flush=True)
+            print("Single-source fitting: new continuous training points; fixed independent monitoring points; same source.", flush=True)
         else:
             train_set, val_set, test_set = split_pinto_dataset(
                 data,
@@ -166,17 +192,9 @@ def main():
         train_examples=len(train_set["query_coords"]),
         val_examples=len(val_set["query_coords"]),
         test_examples=len(test_set["query_coords"]),
+        point_sampling="continuous" if args.single_source else "grid_subset",
     )
     (run_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    if args.single_source:
-        # Zero solves the homogeneous boundary condition but leaves residual -S.
-        # Log this baseline so a shrinking loss cannot hide a near-zero collapse.
-        indices = data["query_source_indices"][0]
-        zero_baseline = args.weight_res * float(np.mean(data["source_values"][0, indices]**2))
-        (run_dir / "zero_baseline.json").write_text(json.dumps(
-            {"loss": zero_baseline, "description": "u=0 on the full single-source grid"}, indent=2,
-        ) + "\n")
-        print(f"Zero-prediction loss baseline: {zero_baseline:.6g}", flush=True)
     
 
     ##### BUILD MODEL AND TRAINER ######
@@ -193,6 +211,9 @@ def main():
     def example(subset, index):
         return {key: value[index:index+1] for key, value in subset.items()}
 
+    # Only single-source mode changes; multi-source training keeps grid sampling.
+    point_sampler = sample_continuous_points if args.single_source else sample_points
+
 
 
 
@@ -206,13 +227,17 @@ def main():
     for source_index in range(number_of_validation_examples):
         source_example = example(val_set, source_index)  #izberemo 
 
-        validation_batch = sample_points(source_example, val_rng, args.num_queries, args.num_boundary) #subsamplamo
+        # Draw once from a separate RNG, then reuse these monitoring points.
+        validation_batch = point_sampler(source_example, val_rng, args.num_queries, args.num_boundary)
         validation_batches.append(validation_batch)
 
     # validation_batches je list of dict, kjer je vsak dict en example z keys: query_coords, query_source_indices, bc_coords torej (1, num_queries, 3), mi pa zelimo met en dics z (num_validation_examples, num_queries, 3)
     # we put them v en dict containing numpy arrays za vsak source, torej mamo shape (num_validation_examples, num_queries, 3) za query itd..
     validation_points = {}
-    for field_name in ("query_coords", "query_source_indices", "bc_coords", "bc_normals"):
+    fields_to_save = ["query_coords", "bc_coords", "bc_normals"]
+    if not args.single_source:
+        fields_to_save.append("query_source_indices")
+    for field_name in fields_to_save:
         arrays_for_this_field = []
 
         for validation_batch in validation_batches:
@@ -222,6 +247,17 @@ def main():
 
     validation_points_path = run_dir / "validation_points.npz"
     np.savez_compressed(validation_points_path, **validation_points) # shranimo 
+
+    if args.single_source:
+        # Compare with u=0 on exactly the fixed continuous monitoring points.
+        source_at_monitoring = evaluate_gaussian_source_3d(
+            validation_points["query_coords"][0], data["source_params"][0],
+        )
+        zero_baseline = args.weight_res * float(np.mean(source_at_monitoring**2))
+        (run_dir / "zero_baseline.json").write_text(json.dumps(
+            {"loss": zero_baseline, "description": "u=0 at fixed continuous monitoring points"}, indent=2,
+        ) + "\n")
+        print(f"Zero-prediction loss baseline: {zero_baseline:.6g}", flush=True)
 
 
 
@@ -248,7 +284,7 @@ def main():
 
             source_example = example(train_set, source_index)
 
-            training_batch = sample_points(
+            training_batch = point_sampler(
                 source_example,
                 train_rng,
                 args.num_queries,

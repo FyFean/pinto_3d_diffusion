@@ -10,6 +10,8 @@ class SteadyStatePINTOTrainer:
     and boundary points together with bc_normals, before calling a step.
     Validation uses the supplied points unchanged, so fixed batches give fixed
     validation locations. There is no time sampling or initial-condition loss.
+    Continuous batches omit query_source_indices and supply Gaussian
+    source_params instead; source strengths are evaluated at their queries.
     """
 
     # isto 
@@ -23,13 +25,11 @@ class SteadyStatePINTOTrainer:
         solution_coords_QUERIES = batch["query_coords"]
         source_coords_KEYS = batch["source_coords"]
         source_VALUES = batch["source_values"]
-        query_source_indices = batch["query_source_indices"]
         bc_coords = batch["bc_coords"]
         bc_normals = batch["bc_normals"]
 
         tf.debugging.assert_shapes([
             (solution_coords_QUERIES, ("B", "Nq", 3)),
-            (query_source_indices, ("B", "Nq")),
             (source_coords_KEYS, ("B", "Ns", 3)),
             (source_VALUES, ("B", "Ns", 1)),
             (bc_coords, ("B", "Nb", 3)),
@@ -38,11 +38,31 @@ class SteadyStatePINTOTrainer:
         tf.debugging.assert_positive(tf.shape(solution_coords_QUERIES)[1])
         tf.debugging.assert_positive(tf.shape(bc_coords)[1])
 
-        # CHANGED: select S from the ONE source array, separately per example.
-        # Indices must track query subsampling/reordering, not key subsampling.
-        source_for_residual = tf.gather(
-            source_VALUES, query_source_indices, axis=1, batch_dims=1
-        )
+        if "query_source_indices" in batch:
+            # Existing grid mode: select S from the ONE stored source array.
+            query_source_indices = batch["query_source_indices"]
+            tf.debugging.assert_shapes([
+                (query_source_indices, ("B", "Nq")),
+                (solution_coords_QUERIES, ("B", "Nq", 3)),
+            ])
+            source_for_residual = tf.gather(
+                source_VALUES, query_source_indices, axis=1, batch_dims=1
+            )
+        else:
+            # NEW continuous mode: queries need not coincide with source keys.
+            # Evaluate the SAME Gaussian analytically; no second source field
+            # is stored, and no nearest-grid approximation is made.
+            params = tf.cast(batch["source_params"], solution_coords_QUERIES.dtype)
+            tf.debugging.assert_shapes([
+                (params, ("B", 5)), (solution_coords_QUERIES, ("B", "Nq", 3)),
+            ])
+            center = params[:, None, :3]
+            sigma = params[:, None, 3:4]
+            amplitude = params[:, None, 4:5]
+            distance_squared = tf.reduce_sum(
+                tf.square(solution_coords_QUERIES - center), axis=-1, keepdims=True,
+            )
+            source_for_residual = amplitude * tf.exp(-distance_squared / (2 * sigma**2))
         Nq = tf.shape(solution_coords_QUERIES)[1]
         coords = tf.concat([solution_coords_QUERIES, bc_coords], axis=1)
         x, y, z = [coords[..., i:i+1] for i in range(3)]
