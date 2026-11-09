@@ -78,6 +78,22 @@ def parse_args():
 
 
 def main():
+
+    # SELECT GPU 1 KER JE FREJ DRUGAC COMMENT THIS OUT
+   
+    gpus = tf.config.list_physical_devices("GPU")  # Select physical GPU 1 (the second GPU)
+    if len(gpus) < 2:
+        raise RuntimeError(f"Expected at least 2 GPUs, found {len(gpus)}")
+    
+    tf.config.set_visible_devices(gpus[1], "GPU")
+    tf.config.experimental.set_memory_growth(gpus[1], True)
+
+    print("\n **** Selected physical GPU:", gpus[1])
+    print("\n")
+
+    ################################
+
+
     args = parse_args()
     tf.keras.utils.set_random_seed(args.seed)
     train_rng = np.random.default_rng(args.seed)
