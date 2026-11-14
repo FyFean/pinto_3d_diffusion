@@ -1,21 +1,28 @@
 import os
 
-# Use only GPU 0 and hide GPU 1 from TensorFlow.
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+# Use physical GPU 1 (the second NVIDIA GPU)!!!!!!!!!!!!!!
+
+which_gpu = "0"
+os.environ["CUDA_VISIBLE_DEVICES"] = which_gpu
 
 import tensorflow as tf
 
-# Limit TensorFlow GPU memory to 4 GB.
 gpus = tf.config.list_physical_devices("GPU")
 
-if gpus:
-    tf.config.set_logical_device_configuration(
-        gpus[0],
-        [tf.config.LogicalDeviceConfiguration(memory_limit=4096)]
-    )
+if not gpus:
+    raise RuntimeError("No GPU available to TensorFlow.")
 
-    print("Using GPU 0, maximum TensorFlow GPU memory: 4 GB")
+# Limit TensorFlow GPU memory to 4 GB.
+tf.config.set_logical_device_configuration(
+    gpus[0],
+    [tf.config.LogicalDeviceConfiguration(memory_limit=4096)]
+)
+# Verify the configuration.
+config = tf.config.get_logical_device_configuration(gpus[0])
 
+print("********* Physical GPU selected:", which_gpu)
+print("TensorFlow logical GPU:", tf.config.list_logical_devices("GPU"))
+print("Configured memory limit (MB):", config[0].memory_limit)
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -161,9 +168,23 @@ def compute_mass_drift_over_time(prediction, initial_condition, ground_truth):
 ##### tvoja mami je debela #####
 #########################################################################################
 
-model_path = "saved_models/32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual.keras"
+
+model_path = "saved_models/32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual_bc_w_bigger_01.keras"
 dataset_path = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples.npz"
 split_path = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples_splits.npz"
+
+# Create results folder if it doesn't exist.
+results_dir = Path("results")
+results_dir.mkdir(parents=True, exist_ok=True)
+
+# Use the model filename to identify the experiment.
+model_name = Path(model_path).stem
+
+
+# Folder for saving the actually predicted volumes
+predictions_dir = results_dir / f"{model_name}_predictions"
+predictions_dir.mkdir(parents=True, exist_ok=True)
+
 
 T = 60
 H = W = D = 32
@@ -249,6 +270,19 @@ for idx in range(B):
         D=D_diff,
         bc_mode="mirror", # nearest je za neumann, kao za trapezoidal integration pri mass driftu dela boljse ce je mirror
     )  # shape: (T, H, W, D)
+
+    # Save predicted and numerical volumes for this test sample
+    np.savez_compressed(
+        predictions_dir / f"sample_{idx}.npz",
+        prediction=u_pred_4d,
+        ground_truth=u_gt_4d,
+        initial_condition=reshaped_ic,
+        times=times,
+    )
+
+    print(f"Saved predictions for sample {idx}")
+
+
 
 
     diff = u_pred_4d - u_gt_4d
@@ -352,14 +386,6 @@ print("Testset MSE:", mse)
 
 from pathlib import Path
 import csv
-
-# Create results folder if it doesn't exist.
-results_dir = Path("results")
-results_dir.mkdir(parents=True, exist_ok=True)
-
-# Use the model filename to identify the experiment.
-model_name = Path(model_path).stem
-
 
 # -------- Collect results from all test samples --------
 

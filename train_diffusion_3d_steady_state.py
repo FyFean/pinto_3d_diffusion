@@ -139,7 +139,7 @@ def main():
     ###### GENERATE OR LOAD DATASET ######
 
     #  a unique output directory protects previous experiments.
-    run_dir = args.output_dir / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
+    run_dir = args.output_dir / datetime.now().strftime("run_%m_%d__%H_%M_%S_%f")
     run_dir.mkdir(parents=True, exist_ok=False)
     if args.dataset is None:
         # D here means grid DEPTH; pde.D above is the diffusion coefficient.
