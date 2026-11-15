@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 MODEL_PATH = (
     "saved_models/"
-    "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual_bc_w_bigger_01.keras"
+    "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual.keras"
 )
 
 DATASET_PATH = (
