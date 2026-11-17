@@ -3,8 +3,11 @@
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
+import h5py
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -251,6 +254,70 @@ def save_slice_plot(source, reference, prediction, output_path):
 # 7. MAIN EVALUATION
 # ============================================================
 
+def load_evaluation_model(path):
+    """Load native Keras archives or legacy HDF5, regardless of extension."""
+    if not h5py.is_hdf5(path):
+        return tf.keras.models.load_model(path, compile=False)
+
+    # Adapt legacy configuration in memory, preserving the original checkpoint.
+    # A temporary .h5 copy selects Keras' HDF5 weight loader by suffix.
+    with tempfile.TemporaryDirectory(prefix="pinto-evaluation-") as directory:
+        legacy_path = Path(directory) / "model.h5"
+        shutil.copyfile(path, legacy_path)
+        with h5py.File(legacy_path, "r") as checkpoint:
+            config = json.loads(checkpoint.attrs["model_config"])
+            for layer in config["config"]["layers"]:
+                if layer["class_name"] == "MultiHeadAttention":
+                    shapes = {
+                        key: layer["config"].get(key + "_shape")
+                        for key in ("query", "key", "value")
+                    }
+                    # Keras 2 stored key/value tensor references in kwargs as
+                    # raw triples. Keras 3 needs explicit symbolic tensors.
+                    for index, node in enumerate(layer["inbound_nodes"]):
+                        if isinstance(node, list) and len(node) == 1:
+                            query = node[0]
+                            kwargs = query[3]
+                            if "value" not in kwargs:
+                                continue
+
+                            def tensor(reference, role):
+                                return {
+                                    "class_name": "__keras_tensor__",
+                                    "config": {
+                                        "shape": shapes[role],
+                                        "dtype": layer["config"].get("dtype", "float32"),
+                                        "keras_history": reference[:3],
+                                    },
+                                }
+
+                            layer["inbound_nodes"][index] = {
+                                "args": [tensor(query, "query"), tensor(kwargs["value"], "value")],
+                                "kwargs": {
+                                    **{k: v for k, v in kwargs.items() if k not in ("key", "value")},
+                                    **({"key": tensor(kwargs["key"], "key")} if "key" in kwargs else {}),
+                                },
+                            }
+                    for key in ("query_shape", "key_shape", "value_shape"):
+                        layer["config"].pop(key, None)
+            model = tf.keras.Model.from_config(
+                config["config"], custom_objects={"PINTO>FourierEmbedding": FourierEmbedding}
+            )
+            # Keras 3 can order parallel branches differently. Match by layer
+            # name, checking coverage and shapes rather than loading by position.
+            weights = checkpoint["model_weights"]
+            saved_names = {
+                name.decode() if isinstance(name, bytes) else name
+                for name in weights.attrs["layer_names"]
+                if len(weights[name].attrs.get("weight_names", []))
+            }
+            model_names = {layer.name for layer in model.layers if layer.weights}
+            if saved_names != model_names:
+                raise ValueError("Checkpoint weighted layers do not match the saved model configuration.")
+        model.load_weights(legacy_path, by_name=True, skip_mismatch=False)
+        return model
+
+
 def main():
 
     args = parse_args()
@@ -259,10 +326,7 @@ def main():
     # Load training configuration and best model
     config = json.loads((run_dir / "config.json").read_text())
 
-    model = tf.keras.models.load_model(
-        run_dir / "best.keras",
-        compile=False
-    )
+    model = load_evaluation_model(run_dir / "best.keras")
 
     # Select one held-out test source
     coordinates, source_values, source_index = load_test_source(

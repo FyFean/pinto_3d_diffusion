@@ -1,4 +1,15 @@
-"""Independent finite-difference reference for steady-state diffusion on [0,1]^3."""
+
+"""Numerical reference solver for 3D steady-state diffusion.
+
+Solve:
+    -D * laplacian(u) + delta_a * u = source
+
+On the cube [0, 1]^3, with Robin boundary conditions:
+    u + robin_beta * du/dn = 0
+
+The source and solution arrays have shape (H, W, Z),
+corresponding to the (y, x, z) axes.
+"""
 
 import warnings
 
@@ -7,86 +18,169 @@ from scipy import sparse
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
 
-def _negative_second_derivative(number_of_points, robin_beta):
-    """Build the 1D -d²/dx² matrix, including Robin escape at both endpoints."""
-    spacing = 1.0 / (number_of_points - 1)
-    operator = sparse.diags(
-        [-np.ones(number_of_points - 1),
-         2 * np.ones(number_of_points),
-         -np.ones(number_of_points - 1)],
-        offsets=[-1, 0, 1], format="lil",
-    ) / spacing**2
+def build_1d_laplacian(grid_size, beta):
+    """Create the 1D matrix approximating -d²u/dx².
 
-    # Interior: -u'' ~ (2*u_i - u_(i-1) - u_(i+1)) / h².
-    # Boundary: eliminate an outside (ghost) sample using u + beta*du/dn=0.
-    # At the left endpoint the outward normal points LEFT, so du/dn=-du/dx.
-    # Both endpoints give -u'' ~ 2*(u_boundary-u_inside)/h²
-    #                              + 2*u_boundary/(beta*h).
-    # Equivalently, these are half-width boundary control volumes with an
-    # escaping flux D*u/beta. Each meeting face contributes at edges/corners.
-    boundary_diagonal = 2 / spacing**2 + 2 / (robin_beta * spacing)
-    operator[0, 0] = boundary_diagonal
-    operator[0, 1] = -2 / spacing**2
-    operator[-1, -1] = boundary_diagonal
-    operator[-1, -2] = -2 / spacing**2
+    Uses central finite differences in the interior and
+    Robin boundary conditions at both endpoints.
+    """
+
+    h = 1.0 / (grid_size - 1)
+
+    # Interior point:
+    # -u''(i) = (-u(i-1) + 2*u(i) - u(i+1)) / h²
+
+    main_diagonal = np.full(grid_size, 2.0 / h**2)
+    neighbor_diagonal = np.full(grid_size - 1, -1.0 / h**2)
+
+    operator = sparse.diags(
+        diagonals=[
+            neighbor_diagonal,
+            main_diagonal,
+            neighbor_diagonal,
+        ],
+        offsets=[-1, 0, 1],
+        format="lil",
+    )
+
+    # Robin BC: u + beta * du/dn = 0
+    #
+    # At a boundary, eliminate the imaginary outside
+    # point ("ghost point") using the Robin condition:
+    #
+    # -u''(boundary) =
+    #     (2/h² + 2/(beta*h)) * u(boundary)
+    #     - (2/h²) * u(inside)
+
+    boundary_center = 2.0 / h**2 + 2.0 / (beta * h)
+    boundary_neighbor = -2.0 / h**2
+
+    # Left endpoint
+    operator[0, 0] = boundary_center
+    operator[0, 1] = boundary_neighbor
+
+    # Right endpoint
+    operator[-1, -1] = boundary_center
+    operator[-1, -2] = boundary_neighbor
+
     return operator.tocsr()
 
 
+def build_3d_laplacian(shape, beta):
+    """Create the 3D negative Laplacian from three 1D operators."""
+
+    height, width, depth = shape
+
+    # One negative second-derivative matrix per axis.
+    lap_y = build_1d_laplacian(height, beta)
+    lap_x = build_1d_laplacian(width, beta)
+    lap_z = build_1d_laplacian(depth, beta)
+
+    # Identity matrices leave the other axes unchanged.
+    identity_y = sparse.eye(height, format="csr")
+    identity_x = sparse.eye(width, format="csr")
+    identity_z = sparse.eye(depth, format="csr")
+
+    # Kronecker products extend a 1D operator to 3D.
+    # Array ordering is (y, x, z), flattened in C order.
+
+    derivative_y = sparse.kron(
+        sparse.kron(lap_y, identity_x),
+        identity_z,
+    )
+
+    derivative_x = sparse.kron(
+        sparse.kron(identity_y, lap_x),
+        identity_z,
+    )
+
+    derivative_z = sparse.kron(
+        sparse.kron(identity_y, identity_x),
+        lap_z,
+    )
+
+    # -laplacian(u) = -u_yy - u_xx - u_zz
+    return (derivative_y + derivative_x + derivative_z).tocsr()
+
+
 def numerical_steady_state_solver(source_volume, D, delta_a, robin_beta=None):
-    """Solve -D*lap(u) + delta_a*u = S with u + beta*du/dn = 0.
+    """Compute the steady-state diffusion solution.
 
     Parameters
     ----------
-    source_volume : array, shape (H, W, Z)
-        Source strengths on an endpoint-inclusive regular grid on [0,1]^3.
-        Matches the dataset's volume ordering: axis 0=y, axis 1=x, axis 2=z.
-        Non-cubic grids are supported; each axis has its own spacing.
-    D, delta_a : positive float
-        Fixed diffusion and absorption coefficients, in the same coordinate
-        convention as the neural PDE. D means diffusion, not grid depth.
-    robin_beta : positive float, optional
-        Same escape coefficient as SteadyStateDiffusionPDE; defaults to 2*D.
-        Pass the recorded training coefficient explicitly when comparing models.
+    source_volume : ndarray, shape (H, W, Z)
+        Known source values on the regular grid [0,1]^3.
+    D : float
+        Diffusion coefficient.
+    delta_a : float
+        Absorption coefficient.
+    robin_beta : float or None
+        Robin boundary coefficient; defaults to 2*D.
 
     Returns
     -------
-    ndarray, shape (H, W, Z), float64
-        Solution including boundary nodes. No time stepping or IC is involved.
-
-    Boundary rows use the PDE with Robin ghost samples eliminated; boundary
-    source samples participate in these rows. This converges to the continuous
-    Robin problem, rather than imposing u=0 or reflecting boundaries.
+    ndarray, shape (H, W, Z)
+        Numerical steady-state solution, including boundaries.
     """
+
+    # STEP 1: Validate inputs
+
     source = np.asarray(source_volume, dtype=np.float64)
-    if source.ndim != 3 or any(size < 3 for size in source.shape):
-        raise ValueError("source_volume must have shape (H, W, Z), each dimension >= 3.")
+
+    if source.ndim != 3 or any(n < 3 for n in source.shape):
+        raise ValueError(
+            "source_volume must be 3D with at least 3 points per axis."
+        )
+
     if not np.isfinite(source).all():
-        raise ValueError("source_volume must contain only finite values.")
-    D, delta_a = float(D), float(delta_a)
-    beta = 2 * D if robin_beta is None else float(robin_beta)
-    for name, value in (("D", D), ("delta_a", delta_a), ("robin_beta", beta)):
+        raise ValueError("Source contains invalid values.")
+
+    D = float(D)
+    delta_a = float(delta_a)
+    beta = 2.0 * D if robin_beta is None else float(robin_beta)
+
+    for name, value in (
+        ("D", D),
+        ("delta_a", delta_a),
+        ("robin_beta", beta),
+    ):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive.")
 
-    # Kronecker products apply each 1D operator along its corresponding axis.
-    # C-order flattening agrees with source_volume.reshape(-1) in the dataset.
-    H, W, Z = source.shape
-    identity_y, identity_x, identity_z = [sparse.eye(n, format="csr") for n in source.shape]
-    operator_y, operator_x, operator_z = [
-        _negative_second_derivative(n, beta) for n in source.shape
-    ]
-    negative_laplacian = (
-        sparse.kron(sparse.kron(operator_y, identity_x), identity_z)
-        + sparse.kron(sparse.kron(identity_y, operator_x), identity_z)
-        + sparse.kron(sparse.kron(identity_y, identity_x), operator_z)
-    )
-    matrix = (D * negative_laplacian + delta_a * sparse.eye(H * W * Z)).tocsc()
+    # STEP 2: Build the discrete negative Laplacian
 
-    # Solve all grid values together: A*u=S. Sparse storage avoids a dense N²
-    # matrix, although direct factorization can still be costly on large grids.
+    negative_laplacian = build_3d_laplacian(source.shape, beta)
+
+    # STEP 3: Add diffusion and absorption
+    #
+    # PDE: -D * laplacian(u) + delta_a * u = source
+    #
+    # Matrix form:
+    # (D * L + delta_a * I) * u = source
+
+    number_of_points = source.size
+
+    identity = sparse.eye(number_of_points, format="csr")
+
+    system_matrix = (
+        D * negative_laplacian + delta_a * identity
+    ).tocsc()
+
+    # STEP 4: Convert source volume into a vector
+
+    source_vector = source.reshape(-1)
+
+    # STEP 5: Solve the linear system A*u = S
+
     with warnings.catch_warnings():
         warnings.simplefilter("error", MatrixRankWarning)
-        solution = spsolve(matrix, source.reshape(-1))
-    if not np.isfinite(solution).all():
-        raise RuntimeError("The steady-state solve produced non-finite values.")
-    return solution.reshape(source.shape)
+        solution_vector = spsolve(system_matrix, source_vector)
+
+    if not np.isfinite(solution_vector).all():
+        raise RuntimeError("Numerical solver produced invalid values.")
+
+    # STEP 6: Convert the result back into a 3D volume
+
+    solution_volume = solution_vector.reshape(source.shape)
+
+    return solution_volume

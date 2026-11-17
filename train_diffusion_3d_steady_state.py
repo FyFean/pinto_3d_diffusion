@@ -2,6 +2,8 @@ import argparse
 from datetime import datetime
 import json
 from pathlib import Path
+import shutil
+import sys
 
 import numpy as np
 import tensorflow as tf
@@ -35,7 +37,15 @@ def sample_points(example, rng, num_queries, num_boundary):
 
 
 def sample_continuous_points(example, rng, num_queries, num_boundary):
-    """Move query/face positions while keeping the source keys and values fixed."""
+    """Sample continuous positions for ONE source, in either training mode.
+
+    The caller selects the source first. Its Gaussian parameters determine S
+    at new queries; its source coordinates/values remain fixed attention inputs.
+    """
+    if "source_params" not in example:
+        raise ValueError("Continuous sampling requires Gaussian source_params in the dataset.")
+    if example["source_params"].shape != (1, 5):
+        raise ValueError("Pass one source example with source_params shaped (1, 5).")
     batch = dict(example)
     # Sample strictly inside the box, rather than choosing existing grid nodes.
     epsilon = np.finfo(np.float32).eps
@@ -66,7 +76,10 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     # Small starting configuration. Coefficients are illustrative parameters on
     # [0,1]^3; choose physical units/scaling before interpreting rendered results.
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=100,
+                        help="Epochs to run now; with --resume-run these are ADDITIONAL epochs")
+    parser.add_argument("--resume-run", type=Path, default=None,
+                        help="Continue from best.keras in this run folder, using a fresh Adam optimizer")
     parser.add_argument("--examples", type=int, default=20)
     parser.add_argument("--single-source", action="store_true",
                         help="Fit one Gaussian at changing continuous positions; fixed monitoring positions")
@@ -87,6 +100,26 @@ def parse_args():
     parser.add_argument("--splits", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=Path("saved_models/steady_state"))
     args = parser.parse_args()
+    if args.resume_run is not None:
+        saved_config = json.loads((args.resume_run / "config.json").read_text())
+        if saved_config.get("point_sampling") != "continuous":
+            parser.error("Resume currently requires a run with continuous sampling.")
+        # Reuse the experiment rather than accidentally applying CLI defaults
+        # (e.g. changing an 8³ source grid to 16³ or 216 queries to 128).
+        inherited_names = (
+            "examples", "single_source", "grid_size", "num_queries", "num_boundary",
+            "embed_dim", "num_heads", "diffusion", "absorption", "robin_beta",
+            "weight_res", "weight_bc", "seed", "learning_rate",
+        )
+        for name in inherited_names:
+            option = "--" + name.replace("_", "-")
+            if name != "learning_rate" and any(arg.split("=")[0] == option for arg in sys.argv[1:]):
+                parser.error(f"{option} is inherited from the saved run; omit it when resuming")
+        for option in ("--dataset", "--splits"):
+            if any(arg.split("=")[0] == option for arg in sys.argv[1:]):
+                parser.error("Resume reuses the original dataset and splits; omit --dataset/--splits")
+        parser.set_defaults(**{name: saved_config[name] for name in inherited_names})
+        args = parser.parse_args()
     for name in ("epochs", "examples", "num_queries", "num_boundary", "embed_dim", "num_heads", "patience"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be positive")
@@ -109,22 +142,37 @@ def main():
 
     # SELECT GPU 1 KER JE FREJ DRUGAC COMMENT THIS OUT
    
-    gpus = tf.config.list_physical_devices("GPU")  # Select physical GPU 1 (the second GPU)
-    if len(gpus) < 2:
-        raise RuntimeError(f"Expected at least 2 GPUs, found {len(gpus)}")
+    # gpus = tf.config.list_physical_devices("GPU")  # Select physical GPU 1 (the second GPU)
+    # if len(gpus) < 2:
+    #     raise RuntimeError(f"Expected at least 2 GPUs, found {len(gpus)}")
     
-    tf.config.set_visible_devices(gpus[1], "GPU")
-    tf.config.experimental.set_memory_growth(gpus[1], True)
+    # tf.config.set_visible_devices(gpus[1], "GPU")
+    # tf.config.experimental.set_memory_growth(gpus[1], True)
 
-    print("\n **** Selected physical GPU:", gpus[1])
-    print("\n")
+    # print("\n **** Selected physical GPU:", gpus[1])
+    # print("\n")
 
     ################################
 
 
     args = parse_args()
+    resume_config = None
+    resume_info = None
+    start_epoch = 0
+    if args.resume_run is not None:
+        resume_config = json.loads((args.resume_run / "config.json").read_text())
+        resume_info = json.loads((args.resume_run / "best.json").read_text())
+        start_epoch = int(resume_info["epoch"])
+        # Check required files before creating a continuation directory.
+        for filename in ("best.keras", "history.json", "validation_points.npz"):
+            if not (args.resume_run / filename).is_file():
+                raise FileNotFoundError(args.resume_run / filename)
     tf.keras.utils.set_random_seed(args.seed)
     train_rng = np.random.default_rng(args.seed)
+    if resume_config is not None:
+        # Old runs did not save RNG state. Use a reproducible NEW sequence,
+        # rather than repeating the original run's first training samples.
+        train_rng = np.random.default_rng(np.random.SeedSequence([args.seed, start_epoch]))
     val_rng = np.random.default_rng(args.seed + 1)
 
 
@@ -141,7 +189,23 @@ def main():
     #  a unique output directory protects previous experiments.
     run_dir = args.output_dir / datetime.now().strftime("run_%m_%d__%H_%M_%S_%f")
     run_dir.mkdir(parents=True, exist_ok=False)
-    if args.dataset is None:
+    if resume_config is not None:
+        # Copy the exact original data/splits; do not regenerate Gaussians.
+        dataset_path = args.resume_run / "dataset.npz"
+        split_path = args.resume_run / "splits.npz"
+        if resume_config.get("dataset") is not None:
+            dataset_path = Path(resume_config["dataset"])
+            split_path = Path(resume_config["splits"])
+        with np.load(dataset_path) as saved_data:
+            data = {key: saved_data[key] for key in saved_data.files}
+        with np.load(split_path) as saved_splits:
+            subsets = []
+            for key in ("idx_train", "idx_val", "idx_test"):
+                subsets.append({name: values[saved_splits[key]] for name, values in data.items()})
+        train_set, val_set, test_set = subsets
+        shutil.copy2(dataset_path, run_dir / "dataset.npz")
+        shutil.copy2(split_path, run_dir / "splits.npz")
+    elif args.dataset is None:
         # D here means grid DEPTH; pde.D above is the diffusion coefficient.
         data = generate_small_dataset_3d_steady_state(
             batch_size=args.examples,
@@ -192,7 +256,9 @@ def main():
         train_examples=len(train_set["query_coords"]),
         val_examples=len(val_set["query_coords"]),
         test_examples=len(test_set["query_coords"]),
-        point_sampling="continuous" if args.single_source else "grid_subset",
+        point_sampling="continuous",
+        start_epoch=start_epoch,
+        optimizer_restarted=resume_config is not None,
     )
     (run_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     
@@ -201,9 +267,16 @@ def main():
 
 
     # Seed the query/key Fourier projections as well as the global initializers.
-    model = build_pinto_model_3d_steady_state(
-        args.embed_dim, args.num_heads, seed=args.seed,
-    )
+    if resume_config is None:
+        model = build_pinto_model_3d_steady_state(
+            args.embed_dim, args.num_heads, seed=args.seed,
+        )
+    else:
+        # Restores ALL model weights, including the saved Fourier projections.
+        # Existing best.keras exports do not include the custom trainer's Adam
+        # moments, so this continuation deliberately starts a fresh optimizer.
+        model = tf.keras.models.load_model(args.resume_run / "best.keras", compile=False)
+        print(f"Loaded best model from epoch {start_epoch}; Adam and training RNG restart.", flush=True)
     
     trainer = SteadyStatePINTOTrainer(model, tf.keras.optimizers.Adam(args.learning_rate), pde)
 
@@ -211,8 +284,9 @@ def main():
     def example(subset, index):
         return {key: value[index:index+1] for key, value in subset.items()}
 
-    # Only single-source mode changes; multi-source training keeps grid sampling.
-    point_sampler = sample_continuous_points if args.single_source else sample_points
+    # CHANGED: both modes use continuous positions. The source is still selected
+    # one example at a time; only query/face positions change on each update.
+    point_sampler = sample_continuous_points
 
 
 
@@ -222,21 +296,38 @@ def main():
     # za validation seveda uporabljamo iste subsampled queries v vsakmu epochu 
     validation_batches = [] # tu shranimo posamezne example, en example = en batch
     number_of_validation_examples = len(val_set["query_coords"])
+    saved_validation_points = None
+    if resume_config is not None:
+        with np.load(args.resume_run / "validation_points.npz") as saved:
+            saved_validation_points = {key: saved[key] for key in saved.files}
+        if "query_source_indices" in saved_validation_points:
+            raise ValueError("Expected continuous monitoring points without grid indices.")
 
     # gremo cez val examples in subsamplamo query coords in tudi boundary cords ter shranmo indicies ter normale samo od subsampled ones. 
     for source_index in range(number_of_validation_examples):
         source_example = example(val_set, source_index)  #izberemo 
 
         # Draw once from a separate RNG, then reuse these monitoring points.
-        validation_batch = point_sampler(source_example, val_rng, args.num_queries, args.num_boundary)
+        if saved_validation_points is None:
+            validation_batch = point_sampler(source_example, val_rng, args.num_queries, args.num_boundary)
+        else:
+            # Preserve monitoring positions exactly, so model selection remains
+            # comparable with the parent run. No training uses these positions.
+            source_example.pop("query_source_indices")
+            for key in ("query_coords", "bc_coords", "bc_normals"):
+                values = saved_validation_points[key]
+                if values.shape[0] != number_of_validation_examples:
+                    raise ValueError("Saved monitoring points do not match the validation split.")
+                source_example[key] = values[source_index:source_index+1]
+            validation_batch = {key: tf.convert_to_tensor(value) for key, value in source_example.items()}
         validation_batches.append(validation_batch)
 
     # validation_batches je list of dict, kjer je vsak dict en example z keys: query_coords, query_source_indices, bc_coords torej (1, num_queries, 3), mi pa zelimo met en dics z (num_validation_examples, num_queries, 3)
     # we put them v en dict containing numpy arrays za vsak source, torej mamo shape (num_validation_examples, num_queries, 3) za query itd..
     validation_points = {}
     fields_to_save = ["query_coords", "bc_coords", "bc_normals"]
-    if not args.single_source:
-        fields_to_save.append("query_source_indices")
+    # Continuous queries have no source-grid indices in either mode. Source
+    # parameters are retained in dataset.npz for analytical Gaussian evaluation.
     for field_name in fields_to_save:
         arrays_for_this_field = []
 
@@ -270,10 +361,30 @@ def main():
     number_of_training_examples = len(train_set["query_coords"])
     best_model_path = run_dir / "best.keras" # where the best model will be saved.
 
+    if resume_config is not None:
+        # Carry history only through the restored epoch, not through later
+        # epochs whose weights we are discarding by choosing best.keras.
+        old_history = json.loads((args.resume_run / "history.json").read_text())
+        history = [row for row in old_history if row["epoch"] <= start_epoch]
+        restored_losses = []
+        for batch in validation_batches:
+            restored_losses.append(float(trainer.val_step(batch)["loss"].numpy()))
+        best_validation_loss = float(np.mean(restored_losses))
+        if not np.isfinite(best_validation_loss):
+            raise ValueError("Restored model has non-finite validation loss.")
+        best_epoch = start_epoch
+        # Retain the parent's best even if every additional epoch is worse.
+        model.save(best_model_path)
+        (run_dir / "best.json").write_text(json.dumps(
+            {"epoch": best_epoch, "val_loss": best_validation_loss}, indent=2,
+        ) + "\n")
+        (run_dir / "history.json").write_text(json.dumps(history, indent=2) + "\n")
+        print(f"Restored validation loss: {best_validation_loss:.6g}", flush=True)
+
     print(f"Outputs: {run_dir}", flush=True)
 
     
-    for epoch in range(1, args.epochs + 1): # kolikokrat gremo cez cel training set
+    for epoch in range(start_epoch + 1, start_epoch + args.epochs + 1):
 
         training_metrics = []
         # vsak epoch ranomdly permutiramo traning examples, Visit every training source once, in a new random order each epoch.

@@ -1,397 +1,149 @@
-import os
+"""Evaluate transient PINTO PDE/Neumann residuals on a configurable subgrid.
+
+Defaults: CPU, step 8, chunks of 4, and first/middle/last stored times.
+Larger --step means fewer query points; all IC tokens are always retained.
+"""
 import argparse
+import os
 from pathlib import Path
+import zipfile
 
 import numpy as np
-from tqdm import tqdm
 
-
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-MODEL_PATH = (
-    "saved_models/"
-    "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual.keras"
-)
-
-DATASET_PATH = (
-    "saved_dataset/"
-    "32x32x32_dataset_t_do_06_60_timesteps_40_examples.npz"
-)
-
-SPLIT_PATH = (
-    "saved_dataset/"
-    "32x32x32_dataset_t_do_06_60_timesteps_40_examples_splits.npz"
-)
-
+BASE = '32x32x32_dataset_t_do_06_60_timesteps_40_examples'
+MODEL_PATH = 'saved_models/' + BASE + '_no_casual.keras'
+DATASET_PATH = 'saved_dataset/' + BASE + '.npz'
+SPLIT_PATH = 'saved_dataset/' + BASE + '_splits.npz'
 DIFFUSION_COEFFICIENT = 0.1
-
-T = 60
-T_MAX = 0.6
-
-# Names and outward normal directions of the six faces
-FACE_NAMES = [
-    "x_min", "x_max",
-    "y_min", "y_max",
-    "z_min", "z_max",
-]
-
-FACE_NORMALS = np.array([
-    [-1,  0,  0],
-    [ 1,  0,  0],
-    [ 0, -1,  0],
-    [ 0,  1,  0],
-    [ 0,  0, -1],
-    [ 0,  0,  1],
-], dtype=np.float32)
+FACE_NAMES = ['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max']
+FACE_NORMALS = np.array([[-1,0,0], [1,0,0], [0,-1,0], [0,1,0], [0,0,-1], [0,0,1]], dtype=np.float32)
 
 
-# ============================================================
-# COMMAND-LINE ARGUMENTS
-# ============================================================
-
-def parse_arguments():
-
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--gpu",
-        type=str,
-        default="0",
-        choices=["0", "1"],
-    )
-
-    parser.add_argument(
-        "--idx",
-        type=int,
-        default=1,
-        help="Sample index within the selected dataset split",
-    )
-
-    parser.add_argument(
-        "--split",
-        type=str,
-        default="test",
-        choices=["train", "val", "test"],
-    )
-
-    parser.add_argument(
-        "--chunk-size",
-        type=int,
-        default=8,
-        help="Number of query points evaluated simultaneously",
-    )
-
-    parser.add_argument(
-        "--n-interior",
-        type=int,
-        default=8,
-        help="Number of interior spatial points per timestep",
-    )
-
-    parser.add_argument(
-        "--n-boundary",
-        type=int,
-        default=4,
-        help="Number of points per boundary face per timestep",
-    )
-
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=42,
-    )
-
-    return parser.parse_args()
+def parse_arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--device', choices=['cpu', 'auto', 'gpu'], default='cpu',
+                        help='auto uses a detected GPU, otherwise CPU; default: cpu')
+    parser.add_argument('--gpu', choices=['0', '1'], default='0', help='CUDA GPU index, used only with --device auto/gpu')
+    parser.add_argument('--idx', type=int, default=1, help='Position within --split, not original dataset ID')
+    parser.add_argument('--split', choices=['train', 'val', 'test'], default='test')
+    parser.add_argument('--step', type=int, default=8,
+                        help='Grid-index stride (1-30); include indices 0 and 31; larger is cheaper')
+    parser.add_argument('--chunk-size', type=int, default=4, help='Query points per autodiff chunk; IC tokens stay complete')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--time-indices', type=int, nargs='+', help='Stored timestep indices 0-59; default: 0 30 59')
+    group.add_argument('--all-times', action='store_true', help='Evaluate all 60 stored times (more expensive)')
+    parser.add_argument('--model-path', type=Path, default=Path(MODEL_PATH))
+    parser.add_argument('--dataset-path', type=Path, default=Path(DATASET_PATH))
+    parser.add_argument('--split-path', type=Path, default=Path(SPLIT_PATH))
+    parser.add_argument('--output-dir', type=Path, help='Default: results/<model>_predictions; existing files are refused')
+    parser.add_argument('--dry-run', action='store_true', help='Print workload without importing TensorFlow or evaluating the model')
+    args = parser.parse_args(argv)
+    if args.chunk_size < 1 or not 1 <= args.step <= 30 or args.idx < 0:
+        parser.error('Chunk size must be positive, --step must be 1-30, and --idx must be nonnegative.')
+    if args.time_indices is not None:
+        if len(set(args.time_indices)) != len(args.time_indices) or any(i < 0 or i >= 60 for i in args.time_indices):
+            parser.error('--time-indices must be distinct indices from 0 through 59.')
+        args.time_indices.sort()
+    return args
 
 
-args = parse_arguments()
-
-if (
-    args.chunk_size < 1
-    or args.n_interior < 1
-    or args.n_boundary < 1
-):
-    raise ValueError("Chunk size and sample counts must be positive.")
-
-
-# ============================================================
-# GPU CONFIGURATION da mamo limited to 2 gb 
-# ============================================================
-
-# Must be set before importing TensorFlow.
-os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
-
-import tensorflow as tf
-
-gpus = tf.config.list_physical_devices("GPU")
-
-if not gpus:
-    raise RuntimeError("No GPU available to TensorFlow.")
-
-# Limit TensorFlow GPU memory to 2 GB.
-tf.config.set_logical_device_configuration(
-    gpus[0],
-    [
-        tf.config.LogicalDeviceConfiguration(
-            memory_limit=2048
-        )
-    ],
-)
-
-config = tf.config.get_logical_device_configuration(gpus[0])
-
-print("\n========== GPU CONFIGURATION ==========")
-print("Physical GPU selected:", args.gpu)
-print("TensorFlow logical GPU:", tf.config.list_logical_devices("GPU"))
-print("Memory limit (MB):", config[0].memory_limit)
+def read_dataset_row(path, key, index):
+    """Read one NPY row from an NPZ, following phase 1's bounded loading pattern."""
+    with zipfile.ZipFile(path) as archive, archive.open(key + '.npy') as stream:
+        version = np.lib.format.read_magic(stream)
+        shape, fortran, dtype = np.lib.format._read_array_header(stream, version)
+        if fortran or dtype.hasobject or not 0 <= index < shape[0]:
+            raise ValueError('Expected a C-order numeric array with a valid sample index.')
+        count = int(np.prod(shape[1:]))
+        stream.seek(stream.tell() + index * count * dtype.itemsize)
+        raw = stream.read(count * dtype.itemsize)
+        if len(raw) != count * dtype.itemsize:
+            raise ValueError('Incomplete dataset member: ' + key)
+        return np.frombuffer(raw, dtype=dtype).reshape(shape[1:])
 
 
-
-# ============================================================
-# LOAD MODEL AND DATASET
-# ============================================================
-
-from datasets import load_pinto_dataset
-from model_3d import FourierEmbedding
-
-def load_model_and_sample():
-
-    train_set, val_set, test_set = load_pinto_dataset(
-        DATASET_PATH,
-        SPLIT_PATH,
-    )
-
-    datasets = {
-        "train": train_set,
-        "val": val_set,
-        "test": test_set,
-    }
-
-    selected_set = datasets[args.split]
-
-    num_samples = selected_set["query_coords"].shape[0]
-
-    if not 0 <= args.idx < num_samples:
-        raise ValueError(
-            f"Invalid sample index {args.idx}. "
-            f"Valid range: 0 to {num_samples - 1}"
-        )
-
-    sample = {
-        k: v[args.idx:args.idx + 1]
-        for k, v in selected_set.items()
-    }
-
-    model = tf.keras.models.load_model(
-        MODEL_PATH,
-        custom_objects={
-            "PINTO>FourierEmbedding": FourierEmbedding
-        },
-        compile=False,
-    )
-
-    print("\n========== MODEL AND DATASET ==========")
-    print("Model:", Path(MODEL_PATH).stem)
-    print("Split:", args.split)
-    print("Sample:", args.idx)
-    print("Model loaded successfully.")
-
-    return model, sample
+def load_sample(args):
+    with np.load(args.split_path, allow_pickle=False) as splits:
+        ids = splits['idx_' + args.split]
+        if not 0 <= args.idx < len(ids):
+            raise ValueError(f'Invalid {args.split} index {args.idx}; expected 0 through {len(ids)-1}.')
+        dataset_id = int(ids[args.idx])
+    sample = {key: read_dataset_row(args.dataset_path, key, dataset_id)[None]
+              for key in ['query_coords', 'ic_coords', 'ic_values']}
+    if sample['query_coords'].shape != (1, 60*32**3, 4):
+        raise ValueError('Expected 60 time-major query blocks on the original 32³ grid.')
+    if sample['ic_coords'].shape != (1,32**3,4) or sample['ic_values'].shape != (1,32**3,1):
+        raise ValueError('Expected all 32768 IC tokens.')
+    np.testing.assert_allclose(sample['ic_coords'][0,:,3], 0)
+    np.testing.assert_array_equal(sample['query_coords'][0,:32**3,:3], sample['ic_coords'][0,:,:3])
+    if not all(np.isfinite(a).all() for a in sample.values()):
+        raise ValueError('Non-finite dataset values.')
+    return sample, dataset_id
 
 
-# ============================================================
-# GENERATE FIXED SPATIAL EVALUATION POINTS
-# ============================================================
+def select_evaluation_points(query_coords, times, step=8):
+    """Use deterministic original-grid nodes, retaining both endpoints per axis.
 
-def select_evaluation_points(
-    query_coords,
-    times,
-    n_interior=32,
-    n_boundary=16,
-    seed=42,
-):
+    Boundary edges and corners are excluded, preserving the old face grouping.
     """
-    Select spatial points directly from the FROM DATASET QUERY COORDS!!!
-
-    The same spatial points are used at every timestep.
-
-    Parameters
-    ----------
-    query_coords : ndarray (1, Nq, 4)
-        Dataset query coordinates (x, y, z, t).
-
-    times : ndarray (T,)
-        Dataset timesteps.
-
-    n_interior : int
-        Number of interior points to sample.
-
-    n_boundary : int
-        Number of points to sample on each boundary face.
-
-    Returns
-    -------
-    spatial_points : ndarray (N, 3)
-        Selected spatial coordinates.
-
-    point_types : ndarray (N,)
-        -1 = interior point
-         0..5 = boundary face ID
-
-    spatial_indices : ndarray (N,)
-        Indices of selected points within the spatial grid.
-    """
-
-    rng = np.random.default_rng(seed)
-
-    coords = np.asarray(query_coords)[0]
-
-    T = len(times)
-
-    if len(coords) % T != 0:
-        raise ValueError("Query count is not divisible by T.")
-
-    Nxyz = len(coords) // T
-
-    # Reshape to (T, Nxyz, 4)
-    coords = coords.reshape(T, Nxyz, 4)
-
-    # Verify that each time block uses the same spatial grid
-    if not np.allclose(coords[:, :, :3], coords[0:1, :, :3]):
-        raise ValueError("Spatial query ordering changes across time.")
-
-    if not np.allclose(coords[:, :, 3], times[:, None]):
-        raise ValueError("Query times do not match supplied times.")
-
-    # Extract spatial coordinates at the first timestep
-    xyz = coords[0, :, :3]
-
-    x = xyz[:, 0]
-    y = xyz[:, 1]
-    z = xyz[:, 2]
-
-    # Identify domain boundaries
-    x_min = np.isclose(x, 0.0)
-    x_max = np.isclose(x, 1.0)
-
-    y_min = np.isclose(y, 0.0)
-    y_max = np.isclose(y, 1.0)
-
-    z_min = np.isclose(z, 0.0)
-    z_max = np.isclose(z, 1.0)
-
-    # Interior points: not on any boundary
-    interior_mask = ~(
-        x_min | x_max |
-        y_min | y_max |
-        z_min | z_max
-    )
-
-    interior_candidates = np.flatnonzero(interior_mask)
-
-    # Exclude edges and corners from the face samples.
-    # This keeps the six boundary groups separate.
-    face_masks = [
-        x_min & ~(y_min | y_max | z_min | z_max),
-        x_max & ~(y_min | y_max | z_min | z_max),
-
-        y_min & ~(x_min | x_max | z_min | z_max),
-        y_max & ~(x_min | x_max | z_min | z_max),
-
-        z_min & ~(x_min | x_max | y_min | y_max),
-        z_max & ~(x_min | x_max | y_min | y_max),
-    ]
-
-    def sample_indices(candidates, count):
-        if count > len(candidates):
-            raise ValueError(
-                f"Requested {count} points, "
-                f"but only {len(candidates)} are available."
-            )
-
-        return rng.choice(
-            candidates,
-            size=count,
-            replace=False,
-        )
-
-    # Sample interior points iz dejanskega dataseta
-    # selected_indices = [
-    #     sample_indices(interior_candidates, n_interior)
-    # ]
-# ============================================================
-# SELECT REGULARLY SPACED GRID POINTS
-# ============================================================
-
-    grid_size = 32
-    step = 4  # Every 2nd, 4th, step-th grid point
-
-  
-    # Include both boundaries (indices 0 and 31)
-    axis_indices = np.unique(
-        np.append(np.arange(0, grid_size, step), grid_size - 1)
-    )
-
-    # Generate a coarse 3D grid using selected indices
-    i, j, k = np.meshgrid(
-        axis_indices,
-        axis_indices,
-        axis_indices,
-        indexing="ij"
-    )
-
-    # Convert 3D grid indices into flattened spatial indices
-    selected_flat_indices = np.ravel_multi_index(
-        (i.ravel(), j.ravel(), k.ravel()),
-        (grid_size, grid_size, grid_size)
-    )
-
-    # ============================================================
-    # INTERIOR POINTS
-    # ============================================================
-
-    interior_indices = selected_flat_indices[
-        interior_mask[selected_flat_indices]
-    ]
-
-    selected_indices = [interior_indices]
-
-    point_types = [
-        np.full(len(interior_indices), -1, dtype=np.int32)
-    ]
-
-    # ============================================================
-    # BOUNDARY POINTS
-    # ============================================================
-
-    for face_id, mask in enumerate(face_masks):
-
-        face_indices = selected_flat_indices[
-            mask[selected_flat_indices]
-        ]
-
-        selected_indices.append(face_indices)
-
-        point_types.append(
-            np.full(len(face_indices), face_id, dtype=np.int32)
-        )
-
-    # ============================================================
-    # COMBINE
-    # ============================================================
-
-    spatial_indices = np.concatenate(selected_indices)
-    point_types = np.concatenate(point_types)
-    spatial_points = xyz[spatial_indices]
-
-    return spatial_points, point_types, spatial_indices
+    if not isinstance(step, (int, np.integer)) or not 1 <= step <= 30:
+        raise ValueError('--step must be an integer from 1 through 30.')
+    coords = np.asarray(query_coords)
+    if coords.shape != (1, len(times)*32**3, 4):
+        raise ValueError('Expected (1, T*32³, 4) coordinates.')
+    coords = coords[0].reshape(len(times),32**3,4)
+    axis = np.linspace(0,1,32, dtype=np.float32)
+    xyz = np.stack(np.meshgrid(axis,axis,axis,indexing='xy'),axis=-1).reshape(-1,3)
+    for i, frame in enumerate(coords):
+        np.testing.assert_array_equal(frame[:,:3], xyz)
+        np.testing.assert_allclose(frame[:,3], times[i], atol=1e-7)
+    indices = np.unique(np.append(np.arange(0,32,step),31))
+    iy,ix,iz = np.meshgrid(indices,indices,indices,indexing='ij')
+    flat = np.ravel_multi_index((iy.ravel(),ix.ravel(),iz.ravel()),(32,32,32))
+    points = xyz[flat]
+    walls = np.isclose(points,0) | np.isclose(points,1)
+    interior = ~walls.any(axis=1)
+    groups = [flat[interior]]
+    types = [np.full(interior.sum(),-1,dtype=np.int32)]
+    for face in range(6):
+        normal_axis = face//2
+        mask = np.isclose(points[:,normal_axis], face%2) & (walls.sum(axis=1)==1)
+        groups.append(flat[mask])
+        types.append(np.full(mask.sum(),face,dtype=np.int32))
+    flat = np.concatenate(groups)
+    return xyz[flat], np.concatenate(types), flat
 
 
-# ============================================================
-# AUTOMATIC DIFFERENTIATION
-# ============================================================
+def configure_tensorflow(args):
+    os.environ['CUDA_VISIBLE_DEVICES'] = '-1' if args.device == 'cpu' else args.gpu
+    import tensorflow as tf
+    gpus = tf.config.list_physical_devices('GPU')
+    if args.device == 'cpu':
+        tf.config.set_visible_devices([], 'GPU')
+        device = '/CPU:0'
+    elif gpus:
+        tf.config.set_visible_devices([gpus[0]], 'GPU')
+        try:
+            tf.config.experimental.set_memory_growth(gpus[0], True)
+        except (ValueError, RuntimeError) as error:
+            print('GPU memory-growth control unavailable:', error)
+        device = '/GPU:0'
+    elif args.device == 'gpu':
+        raise RuntimeError('No TensorFlow GPU detected. Use --device cpu or --device auto.')
+    else:
+        device = '/CPU:0'
+        print('No TensorFlow GPU detected; using CPU.')
+    print('Execution device:', device)
+    return tf, device
+
+
+def load_model(args, tf):
+    from model_3d import FourierEmbedding
+    return tf.keras.models.load_model(args.model_path,
+        custom_objects={'PINTO>FourierEmbedding': FourierEmbedding}, compile=False)
+
+
+# Autodiff and residual aggregation retain the existing evaluator's definitions.
 
 def compute_derivatives_ad(
     model,
@@ -413,6 +165,8 @@ def compute_derivatives_ad(
     All returned arrays have shape (Nq,).
     """
 
+    import tensorflow as tf
+
     query_coords = tf.convert_to_tensor(
         query_coords, dtype=tf.float32
     )
@@ -424,12 +178,12 @@ def compute_derivatives_ad(
     t = query_coords[..., 3:4]
 
     # Outer tape calculates second spatial derivatives.
-    with tf.GradientTape(persistent=True) as tape2:
+    with tf.GradientTape(persistent=True, watch_accessed_variables=False) as tape2:
 
         tape2.watch([x, y, z])
 
         # Inner tape calculates first derivatives.
-        with tf.GradientTape() as tape1:
+        with tf.GradientTape(watch_accessed_variables=False) as tape1:
 
             tape1.watch([x, y, z, t])
 
@@ -481,10 +235,10 @@ def compute_derivatives_ad(
         raise ValueError("A required derivative is undefined.")
 
     # Convert derivatives to CPU NumPy arrays.
-    return tuple(
-        d.numpy()[0, :, 0]
-        for d in derivatives
-    )
+    arrays = tuple(d.numpy()[0, :, 0] for d in derivatives)
+    if not all(np.isfinite(d).all() for d in arrays):
+        raise FloatingPointError("Non-finite autodiff derivative encountered.")
+    return arrays
 
 
 # ============================================================
@@ -517,6 +271,8 @@ def evaluate_physics(
         Raw sampled PDE and BC residuals
     """
 
+    import tensorflow as tf
+
     ic_coords = tf.convert_to_tensor(
         sample["ic_coords"],
         dtype=tf.float32,
@@ -538,10 +294,6 @@ def evaluate_physics(
         dtype=np.float64,
     )
 
-    # bc_residuals = np.empty(
-    #     (len(times), n_faces, args.n_boundary),
-    #     dtype=np.float64,
-    # )
 
     n_boundary_per_face = np.sum(point_types == 0)
 
@@ -552,9 +304,8 @@ def evaluate_physics(
 
 
 
-    for time_idx, time_value in enumerate(
-        tqdm(times, desc="Evaluating physics")
-    ):
+    for time_idx, time_value in enumerate(times):
+        print(f'Evaluating physics: {time_idx+1}/{len(times)}, t={time_value:.5f}', flush=True)
 
         # Construct query coordinates (x,y,z,t).
         time_column = np.full(
@@ -574,7 +325,7 @@ def evaluate_physics(
             for _ in range(7)
         ]
 
-        # Evaluate in GPU-friendly chunks.
+        # Bound the attention and autodiff working memory with small chunks.
         for start in range(0, n_points, chunk_size):
 
             end = min(start + chunk_size, n_points)
@@ -683,136 +434,68 @@ def evaluate_physics(
     }
 
 
-# ============================================================
-# SAVE METRICS
-# ============================================================
-
-def save_results(
-    results,
-    times,
-    spatial_points,
-    point_types,
-    spatial_indices
-):
-    model_name = Path(MODEL_PATH).stem
-
-    results_dir = Path("results")
-
-    predictions_dir = (
-        results_dir / f"{model_name}_predictions"
-    )
-
-    predictions_dir.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    # Do not overwrite previously saved volume predictions.
-    filename = f"physics_ad_{args.split}_sample_{args.idx}_all_times.npz"
-
-    save_path = predictions_dir / filename
-
-    np.savez_compressed(
-        save_path,
-
-        # Evaluation settings
-        times=times,
-        diffusion_coefficient=DIFFUSION_COEFFICIENT,
-        sample_index=args.idx,
-        split=args.split,
-        seed=args.seed,
-        n_interior=np.sum(point_types == -1),
-        n_boundary_per_face=np.sum(point_types == 0),
-        spatial_indices=spatial_indices,
-        grid_step=4,
-
-        # Evaluation coordinates
-        spatial_points=spatial_points,
-        point_types=point_types,
-        face_names=np.array(FACE_NAMES),
-
-        # Raw residuals
-        pde_residuals=results["pde_residuals"],
-        bc_residuals=results["bc_residuals"],
-
-        # Time-dependent metrics
-        pde_mse_per_t=results["pde_mse_per_t"],
-        bc_mse_per_t=results["bc_mse_per_t"],
-        bc_mse_per_face_per_t=results[
-            "bc_mse_per_face_per_t"
-        ],
-
-        # Overall metrics
-        pde_mse=results["pde_mse"],
-        bc_mse=results["bc_mse"],
-    )
-
-    print("\n========== RESULTS SAVED ==========")
-    print(save_path)
 
 
-# ============================================================
-# MAIN
-# ============================================================
-def main():
-
-    model, sample = load_model_and_sample()
-
-    # Use the actual dataset time coordinates
-    query_coords = np.asarray(sample["query_coords"])[0]
-
-    # All timesteps from the dataset
-    all_times = np.unique(query_coords[:, 3])
-
-    # Select evaluation points using the complete dataset
-    spatial_points, point_types, spatial_indices = (
-        select_evaluation_points(
-            query_coords=sample["query_coords"],
-            times=all_times,
-            n_interior=args.n_interior,
-            n_boundary=args.n_boundary,
-            seed=args.seed,
-        )
-    )
-
-    # Evaluate only the first timestep
-    # times = all_times[:1]
-    times = all_times
+def output_path(args, time_indices):
+    directory = args.output_dir or Path('results') / (args.model_path.stem + '_predictions')
+    label = 'all_times' if len(time_indices) == 60 else 'times_' + '-'.join(map(str,time_indices))
+    filename = f'physics_ad_{args.split}_sample_{args.idx}_step_{args.step}_{label}.npz'
+    return directory / filename
 
 
-    print("\n========== EVALUATION SETTINGS ==========")
-    print("Interior points:", np.sum(point_types == -1))
-    print("Boundary points per face:", np.sum(point_types == 0))
-    print("Timesteps:", len(times))
-    print("Total spatial points:", len(spatial_points))
-
-    results = evaluate_physics(
-        model=model,
-        sample=sample,
-        times=times,
-        spatial_points=spatial_points,
-        point_types=point_types,
-        chunk_size=args.chunk_size,
-    )
-
-    print("\n========== PHYSICS RESULTS ==========")
-    print(f"PDE MSE: {results['pde_mse']:.8e}")
-    print(f"Neumann BC MSE: {results['bc_mse']:.8e}")
-
-    for i, face_name in enumerate(FACE_NAMES):
-        face_mse = np.mean(
-            results["bc_mse_per_face_per_t"][:, i]
-        )
-        print(f"{face_name}: {face_mse:.8e}")
-
-    save_results(
-        results,
-        times,
-        spatial_points,
-        point_types,
-        spatial_indices,
-    )
+def save_results(path, args, dataset_id, results, times, time_indices, points, types, indices, device):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive create protects historical evaluations and repeated invocations.
+    with path.open('xb') as handle:
+        np.savez_compressed(handle, times=times, time_indices=time_indices,
+            diffusion_coefficient=DIFFUSION_COEFFICIENT, sample_index=args.idx,
+            dataset_id=dataset_id, split=args.split, n_interior=np.sum(types == -1),
+            n_boundary_per_face=np.sum(types == 0), grid_step=args.step,
+            query_chunk_size=args.chunk_size, device=device, model_path=str(args.model_path),
+            spatial_indices=indices, spatial_points=points, point_types=types,
+            face_names=np.array(FACE_NAMES), **results)
+    print('Results saved:', path)
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    args = parse_arguments(argv)
+    sample, dataset_id = load_sample(args)
+    frames = sample['query_coords'][0].reshape(60,32**3,4)
+    all_times = frames[:,0,3]
+    np.testing.assert_allclose(all_times, np.linspace(0,.6,60), atol=1e-7)
+    points, types, indices = select_evaluation_points(sample['query_coords'], all_times, args.step)
+    if args.all_times:
+        time_indices = np.arange(len(all_times))
+    elif args.time_indices is not None:
+        time_indices = np.array(args.time_indices)
+    else:
+        time_indices = np.array([0, len(all_times)//2, len(all_times)-1])
+    times = all_times[time_indices]
+    path = output_path(args, time_indices)
+    print('Model:', args.model_path)
+    print(f'Split: {args.split}; split-local index: {args.idx}; original dataset ID: {dataset_id}')
+    print('Grid step:', args.step)
+    print('PDE interior points per time:', np.sum(types == -1))
+    print('BC points per face per time:', np.sum(types == 0), '(excluding edges and corners)')
+    print('Time indices:', time_indices.tolist())
+    print('Time coordinates:', times.tolist())
+    print('Total evaluated queries:', len(times)*len(points))
+    print('Query chunk size:', args.chunk_size, '; full IC tokens:', sample['ic_values'].shape[1])
+    print('Output:', path)
+    if args.dry_run:
+        return
+    if path.exists():
+        raise FileExistsError(f'Output already exists: {path}. Choose a fresh --output-dir.')
+    tf, device = configure_tensorflow(args)
+    with tf.device(device):
+        model = load_model(args, tf)
+        results = evaluate_physics(model, sample, times, points, types, args.chunk_size)
+    print(f'PDE MSE: {results["pde_mse"]:.8e}')
+    print(f'Neumann BC MSE: {results["bc_mse"]:.8e}')
+    for i, face in enumerate(FACE_NAMES):
+        print(f'{face}: {np.mean(results["bc_mse_per_face_per_t"][:,i]):.8e}')
+    save_results(path, args, dataset_id, results, times, time_indices, points, types, indices, device)
+
+
+if __name__ == '__main__':
     main()
