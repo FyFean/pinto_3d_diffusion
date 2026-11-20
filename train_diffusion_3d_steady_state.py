@@ -86,6 +86,9 @@ def parse_args():
     parser.add_argument("--grid-size", type=int, default=16)
     parser.add_argument("--num-queries", type=int, default=128)
     parser.add_argument("--num-boundary", type=int, default=96)
+    parser.add_argument("--val-num-queries", type=int, default=2048)
+    parser.add_argument("--val-num-boundary", type=int, default=2048)
+    parser.add_argument("--val-chunk-size", type=int, default=128)
     parser.add_argument("--embed-dim", type=int, default=32)
     parser.add_argument("--num-heads", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -113,14 +116,22 @@ def parse_args():
         )
         for name in inherited_names:
             option = "--" + name.replace("_", "-")
-            if name != "learning_rate" and any(arg.split("=")[0] == option for arg in sys.argv[1:]):
+            # Explicit training query counts override the saved default without
+            # changing the source grid or the fixed validation point counts.
+            if name not in ("learning_rate", "num_queries") and any(arg.split("=")[0] == option for arg in sys.argv[1:]):
                 parser.error(f"{option} is inherited from the saved run; omit it when resuming")
         for option in ("--dataset", "--splits"):
             if any(arg.split("=")[0] == option for arg in sys.argv[1:]):
                 parser.error("Resume reuses the original dataset and splits; omit --dataset/--splits")
         parser.set_defaults(**{name: saved_config[name] for name in inherited_names})
+        # Preserve an existing run's monitoring sizes unless explicitly changed.
+        parser.set_defaults(
+            val_num_queries=saved_config.get("val_num_queries", saved_config["num_queries"]),
+            val_num_boundary=saved_config.get("val_num_boundary", saved_config["num_boundary"]),
+            val_chunk_size=saved_config.get("val_chunk_size", 128),
+        )
         args = parser.parse_args()
-    for name in ("epochs", "examples", "num_queries", "num_boundary", "embed_dim", "num_heads", "patience"):
+    for name in ("epochs", "examples", "num_queries", "num_boundary", "embed_dim", "num_heads", "patience", "val_num_queries", "val_num_boundary", "val_chunk_size"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be positive")
     if args.grid_size < 3:
@@ -302,6 +313,12 @@ def main():
             saved_validation_points = {key: saved[key] for key in saved.files}
         if "query_source_indices" in saved_validation_points:
             raise ValueError("Expected continuous monitoring points without grid indices.")
+        if (saved_validation_points["query_coords"].shape[1] != args.val_num_queries
+                or saved_validation_points["bc_coords"].shape[1] != args.val_num_boundary):
+            # A new monitoring set needs a newly measured checkpoint baseline.
+            # The restored model is evaluated below before training starts.
+            saved_validation_points = None
+            print("Validation sizes changed: drawing a new fixed monitoring set.", flush=True)
 
     # gremo cez val examples in subsamplamo query coords in tudi boundary cords ter shranmo indicies ter normale samo od subsampled ones. 
     for source_index in range(number_of_validation_examples):
@@ -309,7 +326,7 @@ def main():
 
         # Draw once from a separate RNG, then reuse these monitoring points.
         if saved_validation_points is None:
-            validation_batch = point_sampler(source_example, val_rng, args.num_queries, args.num_boundary)
+            validation_batch = point_sampler(source_example, val_rng, args.val_num_queries, args.val_num_boundary)
         else:
             # Preserve monitoring positions exactly, so model selection remains
             # comparable with the parent run. No training uses these positions.
@@ -366,9 +383,13 @@ def main():
         # epochs whose weights we are discarding by choosing best.keras.
         old_history = json.loads((args.resume_run / "history.json").read_text())
         history = [row for row in old_history if row["epoch"] <= start_epoch]
+        if saved_validation_points is None:
+            # Old losses used different spatial points; retain them separately.
+            (run_dir / "parent_history.json").write_text(json.dumps(history, indent=2) + "\n")
+            history = []
         restored_losses = []
         for batch in validation_batches:
-            restored_losses.append(float(trainer.val_step(batch)["loss"].numpy()))
+            restored_losses.append(float(trainer.val_step_chunked(batch, args.val_chunk_size)["loss"].numpy()))
         best_validation_loss = float(np.mean(restored_losses))
         if not np.isfinite(best_validation_loss):
             raise ValueError("Restored model has non-finite validation loss.")
@@ -408,7 +429,7 @@ def main():
         validation_metrics = []
         for validation_batch in validation_batches:
 
-            batch_metrics = trainer.val_step(validation_batch)
+            batch_metrics = trainer.val_step_chunked(validation_batch, args.val_chunk_size)
             validation_metrics.append(batch_metrics) # dobimo za vsak example {"loss": 0.80, "loss_res": 0.60, "loss_bc": 0.20}
 
         # Loop through training and validation results in izracunamo avg loss za epoch_results
@@ -464,6 +485,14 @@ def main():
             print(f"Early stopping after {args.patience} epochs without improvement.", flush=True)
             break
 
+    # Save the final epoch too, even when its validation loss is not the best.
+    # This also runs after early stopping, but not after an error/interruption.
+    last_model_path = run_dir / "last.keras"
+    model.save(last_model_path)
+    (run_dir / "last.json").write_text(json.dumps(
+        {"epoch": epoch, "val_loss": current_validation_loss}, indent=2,
+    ) + "\n")
+    print(f"Last model: {last_model_path} (epoch {epoch})", flush=True)
     print(f"Best model: {best_model_path} (epoch {best_epoch})", flush=True)
 
 

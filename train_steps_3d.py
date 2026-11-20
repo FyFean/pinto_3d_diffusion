@@ -133,6 +133,36 @@ class SteadyStatePINTOTrainer:
         # Spatial derivatives are still needed, but no optimizer update is made.
         return self._losses(batch, training=False)
 
+    def val_step_chunked(self, batch, chunk_size=128):
+        """Average validation losses over small chunks, weighted by point count."""
+        nq = int(batch["query_coords"].shape[1])
+        nb = int(batch["bc_coords"].shape[1])
+        if chunk_size < 1 or min(nq, nb) < 1:
+            raise ValueError("Validation point counts and chunk size must be positive.")
+        residual_sum = boundary_sum = 0.0
+        for start in range(0, max(nq, nb), chunk_size):
+            part = dict(batch)
+            # The loss routine requires both sets to be nonempty. If one set
+            # is exhausted, supply one placeholder point and give it zero weight.
+            q_start = start if start < nq else 0
+            b_start = start if start < nb else 0
+            q_count = min(chunk_size, max(0, nq - start))
+            b_count = min(chunk_size, max(0, nb - start))
+            part["query_coords"] = batch["query_coords"][:, q_start:q_start + max(1, q_count)]
+            if "query_source_indices" in batch:
+                part["query_source_indices"] = batch["query_source_indices"][:, q_start:q_start + max(1, q_count)]
+            for key in ("bc_coords", "bc_normals"):
+                part[key] = batch[key][:, b_start:b_start + max(1, b_count)]
+            losses = self.val_step(part)
+            residual_sum += float(losses["loss_res"]) * q_count
+            boundary_sum += float(losses["loss_bc"]) * b_count
+        residual = residual_sum / nq
+        boundary = boundary_sum / nb
+        return {"loss_res": tf.constant(residual, tf.float64),
+                "loss_bc": tf.constant(boundary, tf.float64),
+                "loss": tf.constant(self.pde.weight_res * residual +
+                                    self.pde.weight_bc * boundary, tf.float64)}
+
 
 
 

@@ -15,6 +15,7 @@ import numpy as np
 import tensorflow as tf
 
 from model_3d import FourierEmbedding
+from datasets import evaluate_gaussian_source_3d
 from numerical_steady_state_solver import numerical_steady_state_solver
 
 
@@ -28,11 +29,16 @@ def parse_args():
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument("--chunk-size", type=int, default=128)
+    parser.add_argument("--checkpoint", choices=("best", "last"), default="best")
+    parser.add_argument("--output-grid-size", type=int, default=None,
+                        help="Evaluate on an N³ grid; source inputs remain unchanged")
 
     args = parser.parse_args()
 
     if args.chunk_size < 1:
         parser.error("Chunk size must be positive.")
+    if args.output_grid_size is not None and args.output_grid_size < 3:
+        parser.error("Output grid size must be at least 3.")
 
     return args
 
@@ -116,19 +122,21 @@ def reconstruct_source_volume(coordinates, source_values):
 # 4. PREDICT THE COMPLETE VOLUME USING PINTO
 # ============================================================
 
-def predict_volume(model, coordinates, source_values, chunk_size):
+def predict_volume(model, coordinates, source_values, chunk_size, query_coordinates=None):
 
     # Source coordinates and values stay the same for every query
     source_coords = coordinates[None, :, :]
     source_values = source_values[None, :, :]
+    if query_coordinates is None:
+        query_coordinates = coordinates
 
     predictions = []
 
     # Predict only a small number of query points at a time
-    for start in range(0, len(coordinates), chunk_size):
+    for start in range(0, len(query_coordinates), chunk_size):
 
         end = start + chunk_size
-        query_coords = coordinates[None, start:end, :]
+        query_coords = query_coordinates[None, start:end, :]
 
         model_inputs = [
             query_coords[..., 0:1],
@@ -326,7 +334,7 @@ def main():
     # Load training configuration and best model
     config = json.loads((run_dir / "config.json").read_text())
 
-    model = load_evaluation_model(run_dir / "best.keras")
+    model = load_evaluation_model(run_dir / f"{args.checkpoint}.keras")
 
     # Select one held-out test source
     coordinates, source_values, source_index = load_test_source(
@@ -336,6 +344,23 @@ def main():
     source, shape = reconstruct_source_volume(
         coordinates, source_values
     )
+    source_grid_shape = shape
+    query_coordinates = coordinates
+    if args.output_grid_size is not None:
+        # Only output queries change. Attention still sees the original source
+        # grid and values, exactly as it did during training.
+        axis = np.linspace(0, 1, args.output_grid_size, dtype=np.float32)
+        xx, yy, zz = np.meshgrid(axis, axis, axis, indexing="xy")
+        query_coordinates = np.stack([xx, yy, zz], axis=-1).reshape(-1, 3)
+        shape = (args.output_grid_size,) * 3  # Volume axes: y, x, z.
+        dataset_path = Path(config.get("dataset") or run_dir / "dataset.npz")
+        with np.load(dataset_path) as dataset:
+            if "source_params" not in dataset:
+                raise ValueError("A new output grid requires Gaussian source_params in the dataset.")
+            params = dataset["source_params"][source_index]
+        # The numerical solver needs S on its own grid. Evaluate the same
+        # Gaussian analytically rather than interpolating coarse source values.
+        source = evaluate_gaussian_source_3d(query_coordinates, params).reshape(shape)
 
     if config.get("single_source", False):
         print(f"Evaluating fitted training source {source_index}; NOT a held-out test.")
@@ -356,6 +381,7 @@ def main():
         coordinates,
         source_values,
         args.chunk_size,
+        query_coordinates=query_coordinates,
     ).reshape(shape)
 
     if not np.isfinite(prediction).all():
@@ -363,12 +389,14 @@ def main():
 
     # Calculate errors run_20261108_211751_076610
     metrics = calculate_metrics(reference, prediction)
+    metrics["checkpoint"] = args.checkpoint
 
     metrics.update({
         "evaluation_mode": "single_source_fit" if config.get("single_source", False) else "held_out_test",
         "test_sample_index": args.sample_index,
         "dataset_source_index": source_index,
         "grid_shape": list(shape),
+        "source_grid_shape": list(source_grid_shape),
         "diffusion": config["diffusion"],
         "absorption": config["absorption"],
         "robin_beta": config["robin_beta"],
@@ -378,6 +406,12 @@ def main():
     output_dir = run_dir / "evaluation" / f"test_sample_{args.sample_index}"
     if config.get("single_source", False):
         output_dir = run_dir / "evaluation" / "single_source_fit"
+    # Keep final-epoch results separate from the existing best-model results.
+    if args.checkpoint == "last":
+        output_dir = output_dir.parent / "last" / output_dir.name
+    if args.output_grid_size is not None:
+        # Preserve the original coarse-grid evaluation.
+        output_dir = output_dir / f"grid_{args.output_grid_size}"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Save metrics
@@ -392,6 +426,7 @@ def main():
         reference=reference,
         prediction=prediction,
         absolute_error=np.abs(prediction - reference),
+        query_coords=query_coordinates,
     )
 
     # Save comparison figure
