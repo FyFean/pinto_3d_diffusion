@@ -1,3 +1,25 @@
+## Local Python environment (Apple silicon Mac)
+
+The existing Mac environment was verified with TensorFlow 2.20.0 and Keras
+3.12.0, including a small model training and validation step. Activate it
+before running this project's scripts:
+
+```bash
+source "$HOME/Desktop/mag 2.letnik/Magisterska/pinto_public_repo/pinto_env/bin/activate"
+python -c "import tensorflow as tf; print(tf.__version__); print(tf.config.list_physical_devices())"
+```
+
+To create a separate environment with Python 3.11 once disk space is available:
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-local.txt
+```
+
+This setup uses CPU TensorFlow; the optional Apple Metal GPU plugin is not installed.
+The steady-state training entry point currently requires two GPUs at startup;
+its device-selection block needs adapting before running that script on this Mac.
+
 ## Steady-state dataset (new, separate from transient training)
 
 Generate source fields without time or initial-condition labels:
@@ -55,6 +77,16 @@ Run the full steady-state epoch loop with:
 python train_diffusion_3d_steady_state.py
 ```
 
+Both single-source and multi-source runs now sample continuous interior/face
+positions. For each training source, new query positions are generated each
+update and S is evaluated analytically using that source's `source_params`.
+Source keys/values stay fixed. Validation uses held-out sources with fixed
+continuous positions, sampled once before the epoch loop. Imported datasets
+must include Gaussian `source_params`; the old `sample_points` helper remains
+available for grid-based experiments but is not selected by this entry point.
+Saved `validation_points.npz` contains query/face coordinates and normals,
+without `query_source_indices`, in both modes.
+
 For a small workflow check:
 
 ```bash
@@ -73,8 +105,27 @@ Each run creates a unique directory under `saved_models/steady_state` containing
 configuration, loss history, fixed validation points, and `best.keras` with
 its best epoch/validation loss in `best.json`. Generated datasets and splits
 are saved there too. `best.keras` is an inference/model-selection export;
-optimizer resume support is not implemented. Test sources are held out from
+Adam optimizer-state restoration is not implemented. Test sources are held out from
 training and model selection. Physics losses alone do not measure solution error.
+
+Continue training from a run's best saved model with:
+
+```bash
+python train_diffusion_3d_steady_state.py --resume-run saved_models/steady_state/run_YOUR_RUN_FOLDER --epochs 2000 --patience 2000
+```
+
+Here `--epochs 2000` means 2,000 ADDITIONAL epochs after the saved best epoch.
+The model weights (including Fourier projections), dataset, splits, coefficients,
+source mode, point counts, and fixed monitoring positions come from that run.
+Omit those inherited settings from the command. `--learning-rate` may optionally
+override the previous rate. A new output folder holds the continuation, inherited
+history through the restored epoch, and the best model including the original
+baseline; the parent folder is unchanged. This is weight-based continuation,
+not exact optimizer/RNG restoration: Adam starts fresh, and a new reproducible
+training sample sequence is used. Runs must have continuous sampling and include
+`best.keras`, `best.json`, `history.json`, `config.json`, and
+`validation_points.npz`, plus their saved dataset/split files. Evaluate the NEW
+run folder after continuation using the usual evaluation command.
 
 The independent steady-state numerical reference is now available:
 

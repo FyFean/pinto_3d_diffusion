@@ -18,6 +18,116 @@ from scipy import sparse
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
 
+
+import numpy as np
+from functools import lru_cache
+from scipy.linalg import eigh
+
+# Uses your existing:
+# build_1d_laplacian(n, robin_beta)
+
+
+@lru_cache(maxsize=8)
+def prepare_separable_solver(n, D, delta_a, robin_beta):
+    """
+    Prepare a solver for the same 3D finite-difference
+    diffusion system using a separable eigendecomposition.
+
+    Assumes equal resolution along all three axes and
+    the Robin ghost-point stencil used in the original solver.
+    """
+
+    L = build_1d_laplacian(n, robin_beta).toarray()
+
+    # The boundary ghost-point stencil makes L nonsymmetric,
+    # but it can be symmetrized using endpoint weights.
+    weights = np.ones(n, dtype=np.float64)
+    weights[0] = 0.5
+    weights[-1] = 0.5
+
+    sqrt_w = np.sqrt(weights)
+
+    L_sym = (
+        sqrt_w[:, None]
+        * L
+        / sqrt_w[None, :]
+    )
+
+    if not np.allclose(L_sym, L_sym.T, atol=1e-10):
+        raise ValueError(
+            "The 1D Laplacian does not match the expected "
+            "symmetrizable Robin stencil."
+        )
+
+    eigenvalues, Q = eigh(L_sym)
+
+    forward = Q.T * sqrt_w[None, :]
+    backward = Q / sqrt_w[:, None]
+
+    denominator = (
+        D * (
+            eigenvalues[:, None, None]
+            + eigenvalues[None, :, None]
+            + eigenvalues[None, None, :]
+        )
+        + delta_a
+    )
+
+    return forward, backward, denominator
+
+
+def apply_along_axis(matrix, volume, axis):
+    """Apply a matrix to one axis of a 3D array."""
+    transformed = np.tensordot(
+        matrix,
+        volume,
+        axes=(1, axis),
+    )
+    return np.moveaxis(transformed, 0, axis)
+
+
+def numerical_steady_state_separable(
+    source_volume,
+    D=0.1,
+    delta_a=0.01,
+    robin_beta=0.2,
+):
+    source = np.asarray(source_volume, dtype=np.float64)
+
+    if source.ndim != 3 or len(set(source.shape)) != 1:
+        raise ValueError("Expected a cubic 3D source volume.")
+
+    n = source.shape[0]
+
+    forward, backward, denominator = (
+        prepare_separable_solver(
+            n, D, delta_a, robin_beta
+        )
+    )
+
+    # Transform source to the eigenvector basis
+    transformed = source
+
+    for axis in range(3):
+        transformed = apply_along_axis(
+            forward, transformed, axis
+        )
+
+    # Solve diagonalized system
+    transformed = transformed / denominator
+
+    # Transform back to physical coordinates
+    solution = transformed
+
+    for axis in range(3):
+        solution = apply_along_axis(
+            backward, solution, axis
+        )
+
+    return solution
+
+
+
 def build_1d_laplacian(grid_size, beta):
     """Create the 1D matrix approximating -d²u/dx².
 
@@ -184,3 +294,50 @@ def numerical_steady_state_solver(source_volume, D, delta_a, robin_beta=None):
     solution_volume = solution_vector.reshape(source.shape)
 
     return solution_volume
+
+
+# Run the comparison demo only when this file is executed directly.
+if __name__ == "__main__":
+    import time
+    import numpy as np
+    for n in [16, 32]:
+
+        rng = np.random.default_rng(42)
+        source = rng.random((n, n, n))
+
+        start = time.perf_counter()
+        reference = numerical_steady_state_solver(
+            source,
+            D=0.1,
+            delta_a=0.01,
+            robin_beta=0.2,
+        )
+        old_time = time.perf_counter() - start
+
+        start = time.perf_counter()
+        fast_solution = numerical_steady_state_separable(
+            source,
+            D=0.1,
+            delta_a=0.01,
+            robin_beta=0.2,
+        )
+        fast_time = time.perf_counter() - start
+
+        difference = fast_solution - reference
+
+        print(f"\nGrid: {n}³")
+        print("Original solver:", old_time, "s")
+        print("Separable solver:", fast_time, "s")
+        print("Maximum difference:", np.max(np.abs(difference)))
+        print(
+            "Relative difference:",
+            np.linalg.norm(difference.ravel())
+            / np.linalg.norm(reference.ravel())
+        )
+        print(
+            "Solutions match:",
+            np.allclose(
+                fast_solution, reference,
+                rtol=1e-8, atol=1e-10
+            )
+        )

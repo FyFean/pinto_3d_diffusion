@@ -364,11 +364,10 @@ def evaluate_physics(
             + d2u_dz2
         )
 
-        pde_r = (
-            du_dt
-            - DIFFUSION_COEFFICIENT * laplacian
-        )
+        # pde_r ima one residual for every sampled spatial point, including boundary points
+        pde_r = (du_dt - DIFFUSION_COEFFICIENT * laplacian)
 
+        # selects only the PDE residuals at interior points torej points of type -1
         pde_residuals[time_idx] = pde_r[
             point_types == -1
         ]

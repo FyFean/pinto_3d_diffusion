@@ -16,7 +16,7 @@ import tensorflow as tf
 
 from model_3d import FourierEmbedding
 from datasets import evaluate_gaussian_source_3d
-from numerical_steady_state_solver import numerical_steady_state_solver
+from numerical_steady_state_solver import numerical_steady_state_solver, numerical_steady_state_separable
 
 
 # ============================================================
@@ -27,13 +27,24 @@ def parse_args():
     parser = argparse.ArgumentParser()
 
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("--sample-index", type=int, default=0)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--sample-index", type=int, default=0)
+    selection.add_argument("--all-test", action="store_true",
+                           help="Evaluate every test source and save averaged metrics")
+    parser.add_argument("--testset-dir", type=Path,
+                        help="Additional dataset folder containing dataset.npz, splits.npz and metadata.json")
+    parser.add_argument("--include-original-test", action="store_true",
+                        help="Report original and additional sets separately and combined")
     parser.add_argument("--chunk-size", type=int, default=128)
     parser.add_argument("--checkpoint", choices=("best", "last"), default="best")
     parser.add_argument("--output-grid-size", type=int, default=None,
                         help="Evaluate on an N³ grid; source inputs remain unchanged")
 
     args = parser.parse_args()
+    if args.testset_dir is not None and not args.all_test:
+        parser.error("--testset-dir requires --all-test")
+    if args.include_original_test and args.testset_dir is None:
+        parser.error("--include-original-test requires --testset-dir")
 
     if args.chunk_size < 1:
         parser.error("Chunk size must be positive.")
@@ -173,11 +184,14 @@ def calculate_metrics(reference, prediction):
             np.linalg.norm(error) / reference_norm
         )
 
+    # Average squared error over every voxel, including the boundary.
+    mse = float(np.mean(error**2))
     return {
         "relative_l2_error": relative_l2,
         "mean_absolute_error": float(np.mean(absolute_error)),
         "maximum_absolute_error": float(np.max(absolute_error)),
-        "root_mean_square_error": float(np.sqrt(np.mean(error**2))),
+        "mean_squared_error": mse,
+        "root_mean_square_error": float(np.sqrt(mse)),
     }
 
 
@@ -326,15 +340,9 @@ def load_evaluation_model(path):
         return model
 
 
-def main():
-
-    args = parse_args()
+def evaluate_sample(args, config, model):
+    """Evaluate and save one sample using an already loaded model."""
     run_dir = args.run_dir
-
-    # Load training configuration and best model
-    config = json.loads((run_dir / "config.json").read_text())
-
-    model = load_evaluation_model(run_dir / f"{args.checkpoint}.keras")
 
     # Select one held-out test source
     coordinates, source_values, source_index = load_test_source(
@@ -368,12 +376,21 @@ def main():
         print(f"Evaluating test source {source_index}")
 
     # Numerical ground truth
-    reference = numerical_steady_state_solver(
+    # reference = numerical_steady_state_solver(
+    #     source,
+    #     D=config["diffusion"],
+    #     delta_a=config["absorption"],
+    #     robin_beta=config["robin_beta"],
+    # )
+
+    # FASTER ONE K SAM ENKRT NARDI LU MATRIKO
+    reference = numerical_steady_state_separable(
         source,
         D=config["diffusion"],
         delta_a=config["absorption"],
         robin_beta=config["robin_beta"],
     )
+
 
     # PINTO prediction
     prediction = predict_volume(
@@ -404,6 +421,8 @@ def main():
 
     # Create output directory
     output_dir = run_dir / "evaluation" / f"test_sample_{args.sample_index}"
+    if getattr(args, "evaluation_root", None) is not None:
+        output_dir = args.evaluation_root / f"test_sample_{args.sample_index}"
     if config.get("single_source", False):
         output_dir = run_dir / "evaluation" / "single_source_fit"
     # Keep final-epoch results separate from the existing best-model results.
@@ -439,9 +458,126 @@ def main():
 
     print("Relative L2:", metrics["relative_l2_error"])
     print("MAE:", metrics["mean_absolute_error"])
+    print("MSE:", metrics["mean_squared_error"])
     print("RMSE:", metrics["root_mean_square_error"])
     print("Maximum error:", metrics["maximum_absolute_error"])
     print("Results saved to:", output_dir)
+    return metrics
+
+
+def evaluate_test_set(run_dir, checkpoint="best", output_grid_size=None, chunk_size=128,
+                      testset_dir=None, include_original_test=False):
+    """Evaluate all held-out sources and return individual and mean metrics.
+
+    Means give each source equal weight. In particular, mean RMSE is the
+    average of the individual RMSEs, not the square root of mean MSE.
+    """
+    run_dir = Path(run_dir)
+    if checkpoint not in ("best", "last") or chunk_size < 1:
+        raise ValueError("Choose best/last and a positive chunk size.")
+    if output_grid_size is not None and output_grid_size < 3:
+        raise ValueError("Output grid size must be at least 3.")
+    config = json.loads((run_dir / "config.json").read_text())
+    if config.get("single_source", False):
+        raise ValueError("Single-source fitting has no held-out test set; use --sample-index 0.")
+    if include_original_test and testset_dir is None:
+        raise ValueError("Including original tests requires an additional test set.")
+    groups = [("original", config, run_dir / "evaluation")]
+    summary_root = run_dir / "evaluation"
+    if testset_dir is not None:
+        from generate_steady_state_testset import file_hash
+        testset_dir = Path(testset_dir).resolve()
+        metadata = json.loads((testset_dir / "metadata.json").read_text())
+        if metadata["frozen_checkpoint_sha256"] != file_hash(run_dir / f"{checkpoint}.keras"):
+            raise ValueError("Checkpoint differs from the model frozen when generating this test set.")
+        original_dataset = Path(config.get("dataset") or run_dir / "dataset.npz")
+        if metadata["original_dataset_sha256"] != file_hash(original_dataset):
+            raise ValueError("Additional set was generated for a different original dataset.")
+        # Check for accidental overlap even if the additional NPZ was edited.
+        with np.load(original_dataset) as old, np.load(testset_dir / "dataset.npz") as new:
+            a, b = old["source_params"], new["source_params"]
+            if np.all(a[:, None, :] == b[None, :, :], axis=-1).any():
+                raise ValueError("Additional sources overlap the original dataset.")
+            if len(np.unique(b, axis=0)) != len(b):
+                raise ValueError("Additional dataset contains duplicate sources.")
+        summary_root = testset_dir / "evaluation"
+        additional_config = dict(config, dataset=str(testset_dir / "dataset.npz"),
+                                 splits=str(testset_dir / "splits.npz"))
+        groups = [("additional", additional_config, summary_root / "additional")]
+        if include_original_test:
+            groups.insert(0, ("original", config, summary_root / "original"))
+
+    model = load_evaluation_model(run_dir / f"{checkpoint}.keras")
+    samples = []
+    for group, group_config, evaluation_root in groups:
+        split_path = Path(group_config.get("splits") or run_dir / "splits.npz")
+        with np.load(split_path) as splits:
+            count = len(splits["idx_test"])
+        if count == 0:
+            raise ValueError(f"The {group} test split is empty.")
+        for index in range(count):
+            print(f"\n{group} test sample {index + 1}/{count}", flush=True)
+            args = argparse.Namespace(run_dir=run_dir, checkpoint=checkpoint,
+                                      output_grid_size=output_grid_size,
+                                      chunk_size=chunk_size, sample_index=index,
+                                      evaluation_root=evaluation_root)
+            metrics = evaluate_sample(args, group_config, model)
+            metrics["test_group"] = group
+            samples.append(metrics)
+    number_of_samples = len(samples)
+
+    metric_names = ("relative_l2_error", "mean_absolute_error", "mean_squared_error",
+                    "root_mean_square_error", "maximum_absolute_error")
+    averages = {}
+    valid_counts = {}
+    for name in metric_names:
+        # Relative L2 is undefined for an identically zero reference. Report
+        # its valid sample count rather than silently treating it as zero.
+        values = [sample[name] for sample in samples if sample[name] is not None]
+        averages[name] = float(np.mean(values)) if values else None
+        valid_counts[name] = len(values)
+    report = {"checkpoint": checkpoint, "number_of_samples": number_of_samples,
+              "averaging": "Arithmetic mean of per-source metrics, equal weight per source",
+              "mean_metrics": averages, "valid_sample_counts": valid_counts,
+              "worst_absolute_error": max(s["maximum_absolute_error"] for s in samples),
+              "samples": samples}
+    report["group_summaries"] = {}
+    for group, _, _ in groups:
+        subset = [s for s in samples if s["test_group"] == group]
+        means = {}
+        for name in metric_names:
+            values = [s[name] for s in subset if s[name] is not None]
+            means[name] = float(np.mean(values)) if values else None
+        report["group_summaries"][group] = {"number_of_samples": len(subset), "mean_metrics": means}
+    if testset_dir is not None:
+        report["testset_dir"] = str(testset_dir)
+        report["checkpoint_sha256"] = metadata["frozen_checkpoint_sha256"]
+    output_dir = summary_root
+    if checkpoint == "last":
+        output_dir = output_dir / "last"
+    if output_grid_size is not None:
+        output_dir = output_dir / f"grid_{output_grid_size}"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = output_dir / ("combined_test_set_metrics.json" if include_original_test else "test_set_metrics.json")
+    summary_path.write_text(json.dumps(report, indent=2) + "\n")
+    print("\nMean test-set metrics:")
+    print(json.dumps(averages, indent=2))
+    if testset_dir is not None:
+        print("Separate group summaries:")
+        print(json.dumps(report["group_summaries"], indent=2))
+    print("Summary saved to:", summary_path)
+    return report
+
+
+def main():
+    args = parse_args()
+    if args.all_test:
+        evaluate_test_set(args.run_dir, args.checkpoint, args.output_grid_size, args.chunk_size,
+                          args.testset_dir, args.include_original_test)
+    else:
+        config = json.loads((args.run_dir / "config.json").read_text())
+        model = load_evaluation_model(args.run_dir / f"{args.checkpoint}.keras")
+        evaluate_sample(args, config, model)
 
 
 if __name__ == "__main__":

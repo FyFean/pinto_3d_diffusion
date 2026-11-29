@@ -14,6 +14,21 @@ import numpy as np
 BASE = '32x32x32_dataset_t_do_06_60_timesteps_40_examples'
 MODEL = BASE + '_no_casual'
 FACES = ('x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max')
+FACE_TITLES = {
+    face: f"{axis} = {side}"
+    for axis in "xyz"
+    for side, face in enumerate((f"{axis}_min", f"{axis}_max"))
+}
+PLOT_STYLE = {
+    "font.size": 14,
+    "axes.titlesize": 16,
+    "axes.labelsize": 14,
+    "xtick.labelsize": 12,
+    "ytick.labelsize": 12,
+    "figure.titlesize": 18,
+    "legend.fontsize": 12,
+}
+
 
 
 def integration_weights(shape):
@@ -67,14 +82,16 @@ def analyze_training_log(path, output):
         raise ValueError('No raw training-loss records found in the supplied log')
     write_csv(output / 'historical_losses.csv', rows)
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4), layout='constrained')
+    plt.rcParams.update(PLOT_STYLE)
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5), layout='constrained')
+    term_labels = {'pde': 'PDE', 'ic': 'začetni pogoj', 'bc': 'robni pogoji'}
     for phase in ('train','val'):
         subset=[r for r in rows if r['phase']==phase]
         for term,color in (('pde','C0'),('ic','C1'),('bc','C2')):
             for ax,prefix in zip(axes,('raw_','weighted_')):
-                ax.plot([r['epoch'] for r in subset], [r[prefix+term] for r in subset], color=color, ls='-' if phase=='train' else '--', label=phase+' '+term)
-    for ax,title in zip(axes,('Historical raw losses','Historical weighted losses')):
-        ax.set_title(title); ax.set_yscale('log'); ax.set_xlabel('Epoch (logged snapshots)'); ax.legend(); ax.grid(alpha=0.3)
+                ax.plot([r['epoch'] for r in subset], [r[prefix+term] for r in subset], color=color, ls='-' if phase=='train' else '--', label=f"{'Učenje' if phase == 'train' else 'Validacija'} – {term_labels[term]}")
+    for ax,title in zip(axes,('Neutežene izgube med učenjem','Utežene izgube med učenjem')):
+        ax.set_title(title); ax.set_yscale('log'); ax.set_xlabel('Epoha'); ax.legend(); ax.grid(alpha=0.3)
     fig.savefig(output/'historical_losses.png',dpi=140); plt.close(fig)
     return rows
 
@@ -172,6 +189,7 @@ def summarize_volumes(prediction, ground_truth, initial_condition, times):
 
 def plot_volumes(prediction, ground_truth, ic, times, rows, output, sample_id):
     import matplotlib.pyplot as plt
+    plt.rcParams.update(PLOT_STYLE)
     indices = sorted(set(int(np.argmin(abs(times - t))) for t in (0, 0.3, 0.6)))
     # Slice through the IC peak rather than an arbitrary central z plane.
     z = np.unravel_index(np.argmax(ic), ic.shape)[2]
@@ -184,19 +202,19 @@ def plot_volumes(prediction, ground_truth, ic, times, rows, output, sample_id):
             im = axes[row, col].imshow(volume[ti, :, :, z], origin='lower', extent=(0, 1, 0, 1),
                                       cmap='magma' if col == 2 else 'viridis',
                                       vmin=0 if col == 2 else vmin, vmax=error_max if col == 2 else vmax)
-            axes[row, col].set_title(f'{("PINTO", "Numerical GT", "Absolute error")[col]}, t={times[ti]:.4f}')
+            axes[row, col].set_title(f'{("PINTO", "Numerična referenca", "Absolutna napaka")[col]}, t={times[ti]:.4f}')
             axes[row, col].set_xlabel('x'); axes[row, col].set_ylabel('y')
             fig.colorbar(im, ax=axes[row, col], shrink=0.8)
-    fig.suptitle(f'Dataset ID {sample_id}: fixed concentration scale; z={z / (ic.shape[2] - 1):.3f}')
+    fig.suptitle(f'Vzorec {sample_id} – skupna lestvica koncentracije, z = {z / (ic.shape[2] - 1):.3f}')
     fig.savefig(output / 'spatial_comparison.png', dpi=140); plt.close(fig)
     fig, axes = plt.subplots(1, 3, figsize=(15, 4), layout='constrained')
-    axes[0].plot(times, [r['relative_l2'] * 100 for r in rows]); axes[0].set_ylabel('Relative L2 (%)')
+    axes[0].plot(times, [r['relative_l2'] * 100 for r in rows]); axes[0].set_ylabel('Relativna napaka L2 (%)')
     axes[1].plot(times, [r['predicted_mass'] for r in rows], label='PINTO')
-    axes[1].plot(times, [r['gt_mass'] for r in rows], label='Numerical GT')
-    axes[1].axhline(rows[0]['initial_mass'], color='black', ls=':', label='True IC mass'); axes[1].set_ylabel('Total mass'); axes[1].legend()
-    axes[2].plot(times, [r['relative_mass_error'] * 100 for r in rows]); axes[2].set_ylabel('Mass error relative to true IC (%)')
-    for ax in axes: ax.set_xlabel('Time'); ax.grid(alpha=0.3)
-    fig.suptitle(f'Dataset ID {sample_id}: full-volume errors')
+    axes[1].plot(times, [r['gt_mass'] for r in rows], label='Numerična referenca')
+    axes[1].axhline(rows[0]['initial_mass'], color='black', ls=':', label='Referenčna začetna masa'); axes[1].set_ylabel('Skupna masa'); axes[1].legend()
+    axes[2].plot(times, [r['relative_mass_error'] * 100 for r in rows]); axes[2].set_ylabel('Relativna napaka mase (%)')
+    for ax in axes: ax.set_xlabel('Čas'); ax.grid(alpha=0.3)
+    fig.suptitle(f'Vzorec {sample_id} – napake v celotni prostornini')
     fig.savefig(output / 'solution_and_mass.png', dpi=140); plt.close(fig)
     fig, axes=plt.subplots(1,len(indices),figsize=(5*len(indices),4),squeeze=False,layout='constrained')
     for ax,ti in zip(axes.flat,indices):
@@ -204,9 +222,9 @@ def plot_volumes(prediction, ground_truth, ic, times, rows, output, sample_id):
         hi=max(float(prediction[ti].max()),float(ground_truth[ti].max()))
         bins=np.linspace(lo,hi if hi>lo else lo+1,65)
         ax.hist(prediction[ti].ravel(),bins=bins,density=True,histtype='step',label='PINTO')
-        ax.hist(ground_truth[ti].ravel(),bins=bins,density=True,histtype='step',label='Numerical GT')
-        ax.set_title(f't={times[ti]:.4f}'); ax.set_xlabel('Concentration (shared bins)'); ax.set_ylabel('Voxel density'); ax.legend()
-    fig.suptitle(f'Dataset ID {sample_id}: full-volume concentration distributions')
+        ax.hist(ground_truth[ti].ravel(),bins=bins,density=True,histtype='step',label='Numerična referenca')
+        ax.set_title(f't={times[ti]:.4f}'); ax.set_xlabel('Koncentracija'); ax.set_ylabel('Gostota porazdelitve'); ax.legend()
+    fig.suptitle(f'Vzorec {sample_id} – porazdelitev koncentracije v celotni prostornini')
     fig.savefig(output/'concentration_distributions.png',dpi=140); plt.close(fig)
     return [rows[i] for i in indices]
 
@@ -254,40 +272,43 @@ def finite_difference_grid_diagnostic(volume, times, diffusion=0.1):
 def save_full_grid_check(prediction, ground_truth, times, output):
     """Save independent full-grid FD residuals for PINTO and numerical reference."""
     import matplotlib.pyplot as plt
-    fig,ax=plt.subplots(figsize=(8,4),layout='constrained')
+    plt.rcParams.update(PLOT_STYLE)
+    fig,ax=plt.subplots(figsize=(11,5),layout='constrained')
     for name,volume in (('PINTO',prediction),('numerical_GT',ground_truth)):
         rows=finite_difference_grid_diagnostic(volume,times)
         write_csv(output / f'pde_full_grid_fd_{name}.csv',rows)
-        ax.plot([r['time'] for r in rows],[r['pde_mse'] for r in rows],label=name)
-    ax.set_xlabel('Time (central differences, endpoints excluded)')
-    ax.set_ylabel('Full-grid interior PDE residual MSE (finite differences)')
-    ax.set_title('Independent stencil check at all 30³ original interior nodes')
+        ax.plot([r['time'] for r in rows],[r['pde_mse'] for r in rows],label='Numerična referenca' if name == 'numerical_GT' else name)
+    ax.set_xlabel('Čas (brez prvega in zadnjega koraka)')
+    ax.set_ylabel('MSE ostanka PDE v notranjosti')
+    ax.set_title('Preverjanje s končnimi diferencami v vseh 30³ notranjih vozliščih')
     ax.legend(); ax.grid(alpha=0.3)
     fig.savefig(output/'pde_full_grid_fd.png',dpi=140); plt.close(fig)
 
 
 def plot_physics(grid_rows, random_rows, boundary, times, output, sample_id):
     import matplotlib.pyplot as plt
+    plt.rcParams.update(PLOT_STYLE)
     fig, axes = plt.subplots(2, 3, figsize=(15, 8), layout='constrained')
     for fi, ax in enumerate(axes.flat):
-        ax.plot(times, boundary['mse'][:, fi], label='Pointwise mean square')
-        ax.plot(times, boundary['area_mse'][:, fi], ls='--', label='Area-weighted mean square')
-        ax.set_title(FACES[fi]); ax.set_xlabel('Time'); ax.set_ylabel('(du/dn)^2'); ax.grid(alpha=0.3)
+        ax.plot(times, boundary['mse'][:, fi], label='Povprečje kvadratov')
+        ax.plot(times, boundary['area_mse'][:, fi], ls='--', label='Povprečje kvadratov, uteženo s površino')
+        ax.set_title(FACE_TITLES[FACES[fi]]); ax.set_xlabel('Čas'); ax.set_ylabel('(du/dn)^2'); ax.grid(alpha=0.3)
     axes[0, 0].legend()
-    fig.suptitle(f'Dataset ID {sample_id}: six zero-flux boundary residuals (AD)')
+    fig.suptitle(f'Vzorec {sample_id} – ostanki pogoja ničelnega toka na šestih ploskvah (AD)')
     fig.savefig(output / 'boundary_faces.png', dpi=140); plt.close(fig)
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4), layout='constrained')
-    for label, rows, style in (('Grid interior', grid_rows, '-'), ('Continuous interior', random_rows, '--')):
+    fig, axes = plt.subplots(1, 3, figsize=(19, 5), layout='constrained')
+    term_labels = {'ut': '∂u/∂t', 'diffusion_term': 'D ∇²u', 'residual': 'ostanek PDE'}
+    for label, rows, style in (('Vozlišča mreže', grid_rows, '-'), ('Zvezno vzorčenje', random_rows, '--')):
         axes[0].plot(times, [r['pde_mse'] for r in rows], style, label=label)
         for key, color in (('ut', 'C0'), ('diffusion_term', 'C1'), ('residual', 'C2')):
-            axes[1].plot(times, [r[key + '_rms'] for r in rows], style, color=color, label=f'{label}: {key}')
+            axes[1].plot(times, [r[key + '_rms'] for r in rows], style, color=color, label=f'{label} – {term_labels[key]}')
             axes[2].plot(times, [r[key + '_rms'] for r in rows], style, color=color)
-    axes[0].set_ylabel('PDE residual MSE'); axes[0].legend()
-    axes[1].set_ylabel('RMS derivative magnitude'); axes[1].legend(fontsize=7)
-    axes[2].set_ylabel('RMS derivative magnitude'); axes[2].set_xlim(0, min(0.1, max(times)))
-    axes[2].set_title('Early-time detail (same terms/colors)')
-    for ax in axes: ax.set_xlabel('Time'); ax.grid(alpha=0.3)
-    fig.suptitle(f'Dataset ID {sample_id}: u_t versus D Laplacian(u), and residual')
+    axes[0].set_ylabel('MSE ostanka PDE'); axes[0].legend()
+    axes[1].set_ylabel('RMS odvodov in ostanka'); axes[1].legend()
+    axes[2].set_ylabel('RMS odvodov in ostanka'); axes[2].set_xlim(0, min(0.1, max(times)))
+    axes[2].set_title('Podrobnosti na začetku')
+    for ax in axes: ax.set_xlabel('Čas'); ax.grid(alpha=0.3)
+    fig.suptitle(f'Vzorec {sample_id} – časovni odvod, difuzijski člen in ostanek PDE')
     fig.savefig(output / 'pde_terms.png', dpi=140); plt.close(fig)
 
 
@@ -326,18 +347,19 @@ def save_mass_budget(random_fields, boundary, physics_times, volume_rows, output
         note='Approximate time/surface quadrature and Monte Carlo volume integrals; SE accounts for reuse of fixed points over time. Initial prediction mass bias is separate.')
     (output/'mass_budget_integrated.json').write_text(json.dumps(budget_summary,indent=2),encoding='utf-8')
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 2, figsize=(13, 4), layout='constrained')
-    axes[0].plot(physics_times, ut.mean(axis=1), label='Volume mean u_t (MC)')
-    axes[0].plot(physics_times, flux, label='D integral du/dn (boundary)')
-    axes[0].plot(physics_times, source, label='Volume mean PDE residual (MC)')
-    axes[0].plot(physics_times, flux + source, ':', label='Flux + residual')
+    plt.rcParams.update(PLOT_STYLE)
+    fig, axes = plt.subplots(1, 2, figsize=(16, 5), layout='constrained')
+    axes[0].plot(physics_times, ut.mean(axis=1), label='Prostorninsko povprečje uₜ (MC)')
+    axes[0].plot(physics_times, flux, label='Robni tok D ∫ ∂u/∂n')
+    axes[0].plot(physics_times, source, label='Prostorninsko povprečje ostanka PDE (MC)')
+    axes[0].plot(physics_times, flux + source, ':', label='Robni tok + prispevek ostanka PDE')
     axes[0].fill_between(physics_times, source-2*se, source+2*se, alpha=0.15)
     vt = np.array([r['time'] for r in volume_rows])
     masses = np.array([r['predicted_mass'] for r in volume_rows])
-    axes[1].plot(vt, np.gradient(masses, vt, edge_order=2), label='dM/dt from full-grid masses (FD)')
-    axes[1].plot(physics_times, ut.mean(axis=1), label='Volume mean u_t (MC)')
-    for ax in axes: ax.set_xlabel('Time'); ax.set_ylabel('Mass rate'); ax.legend(fontsize=8); ax.grid(alpha=0.3)
-    fig.suptitle('Signed mass budget: leakage and interior inconsistency can add or cancel')
+    axes[1].plot(vt, np.gradient(masses, vt, edge_order=2), label='dM/dt po celotni mreži (končne diference)')
+    axes[1].plot(physics_times, ut.mean(axis=1), label='Prostorninsko povprečje uₜ (MC)')
+    for ax in axes: ax.set_xlabel('Čas'); ax.set_ylabel('Hitrost spreminjanja mase'); ax.legend(); ax.grid(alpha=0.3)
+    fig.suptitle('Masna bilanca – prispevka robnega toka in ostanka PDE')
     fig.savefig(output / 'mass_budget.png', dpi=140); plt.close(fig)
     return rows
 
@@ -538,10 +560,17 @@ def main(argv=None):
                   for k,v,w in zip(('PDE','IC','BC'),raw,args.weights)]
         write_csv(output / 'loss_balance_proxy.csv', losses)
         import matplotlib.pyplot as plt
-        fig,axes=plt.subplots(1,2,figsize=(9,4),layout='constrained')
-        for ax,key in zip(axes,('raw_evaluation_mse','weighted_evaluation_mse')):
-            ax.bar(['PDE','IC','BC'],[r[key] for r in losses]); ax.set_title(key.replace('_',' ')); ax.set_yscale('log')
-        fig.suptitle('Evaluation loss balance proxy; not training gradient balance')
+        plt.rcParams.update(PLOT_STYLE)
+        fig,axes=plt.subplots(1,2,figsize=(12,5),layout='constrained')
+        for ax, key, title in zip(
+            axes,
+            ('raw_evaluation_mse', 'weighted_evaluation_mse'),
+            ('Neuteženi MSE', 'Uteženi MSE'),
+        ):
+            ax.bar(['PDE', 'Začetni pogoj', 'Robni pogoji'], [r[key] for r in losses])
+            ax.set_title(title)
+            ax.set_yscale('log')
+        fig.suptitle('Prispevki izgub pri vrednotenju')
         fig.savefig(output/'loss_balance_proxy.png',dpi=140); plt.close(fig)
         result.update(grid_points=len(grid), continuous_points=len(continuous), physics_times=physics_times.tolist(),
                       loss_balance_proxy=losses, mass_budget=budget)
