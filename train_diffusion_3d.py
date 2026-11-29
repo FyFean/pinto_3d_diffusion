@@ -76,12 +76,12 @@ def main():
         D=0.1,
         weight_res=3.5,
         weight_ic=3000.0,
-        weight_bc=0.1,
+        weight_bc=0.01,
         bc_eps=1e-3,
         bc_type="neumann",   # "neumann" or "dirichlet"
         dirichlet_value=0.0,
         Nt=60,               # number of time steps per trajectory
-        causal=False, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
+        causal=True, # IZKLJUCEN CAUSAL KER NIMAMO ALIGNANIH SUBSAMPLED COORDINAT  --> zdj mamo
         causal_eps=40.0,
         image_shape=image_shape
         )
@@ -94,7 +94,7 @@ def main():
 
     train_set, val_set, test_set = load_pinto_dataset(dataset_name, split_name )
     
-    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual_bc_w_bigger_01"
+    ime_modela = "32x32x32_dataset_t_do_06_60_timesteps_40_examples_CASUAL_2"
 
     #sanity check shapes
     # for name, dataset in [("train", train_set), ("val", val_set)]:

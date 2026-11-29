@@ -21,7 +21,9 @@ model_path = Path("saved_models") / f"{model_name}.keras"
 
 H = W = D = 32
 
-times_ood = np.array([0.0, 0.1, 0.3, 0.6], dtype=np.float32)
+# times_ood = np.array([0.0, 0.1, 0.3, 0.6], dtype=np.float32)
+training_times = np.linspace(0.0, 0.6, 60)
+times_ood = training_times[[0, 10, 30, 59]]
 
 query_chunk_size = 128
 
@@ -32,6 +34,90 @@ rng = np.random.default_rng(42)
 
 results_dir = Path("results") / f"{model_name}_posplositev_na_ic"
 results_dir.mkdir(parents=True, exist_ok=True)
+
+
+
+
+
+def compute_mass_drift_over_time(prediction, initial_condition, ground_truth):
+    """
+    Compute total mass and relative mass drift over time.
+
+    prediction:        (T, H, W, D)
+    initial_condition: (H, W, D)
+    ground_truth:      (T, H, W, D)
+
+    Mass drift = (mass(t) - initial_mass) / initial_mass
+
+    Returns one mass and mass drift value per timestep.
+    """
+
+    prediction = np.asarray(prediction, dtype=np.float64)
+    initial_condition = np.asarray(initial_condition, dtype=np.float64)
+    ground_truth = np.asarray(ground_truth, dtype=np.float64)
+
+    if prediction.ndim != 4 or prediction.shape != ground_truth.shape:
+        raise ValueError("Prediction and ground truth must have matching (T, H, W, D) shapes.")
+
+    if initial_condition.shape != prediction.shape[1:]:
+        raise ValueError("Initial condition must have shape (H, W, D).")
+
+    H, W, D = initial_condition.shape
+
+    # Trapezoidal integration weights:
+    # interior points have weight 1; boundary points have weight 0.5.
+    weights_x = np.ones(H)
+    weights_y = np.ones(W)
+    weights_z = np.ones(D)
+
+    for weights in (weights_x, weights_y, weights_z):
+        weights[0] = 0.5
+        weights[-1] = 0.5
+
+    # Combine weights for the 3D volume.
+    weights_3d = (
+        weights_x[:, None, None]
+        * weights_y[None, :, None]
+        * weights_z[None, None, :]
+    )
+
+    # Grid spacing for the spatial domain [0, 1]^3.
+    dx = 1.0 / (H - 1)
+    dy = 1.0 / (W - 1)
+    dz = 1.0 / (D - 1)
+
+    voxel_volume = dx * dy * dz
+
+    # Total initial mass.
+    initial_mass = np.sum(
+        initial_condition * weights_3d
+    ) * voxel_volume
+
+    # Total predicted and numerical mass at every timestep.
+    predicted_mass = np.sum(
+        prediction * weights_3d,
+        axis=(1, 2, 3)
+    ) * voxel_volume
+
+    gt_mass = np.sum(
+        ground_truth * weights_3d,
+        axis=(1, 2, 3)
+    ) * voxel_volume
+
+    # Relative mass drift compared to the initial condition.
+    if initial_mass == 0:
+        raise ValueError("Initial mass is zero; relative mass drift is undefined.")
+
+    predicted_drift = (predicted_mass - initial_mass) / initial_mass
+    gt_drift = (gt_mass - initial_mass) / initial_mass
+
+    return {
+        "initial_mass": initial_mass,
+        "predicted_mass": predicted_mass,
+        "gt_mass": gt_mass,
+        "predicted_drift": predicted_drift,
+        "gt_drift": gt_drift
+    }
 
 
 
@@ -124,22 +210,22 @@ for name, ic in ood_ics.items():
 # VISUALIZE INITIAL CONDITIONS
 # ============================================================
 
-fig, axes = plt.subplots(1, len(ood_ics), figsize=(16, 3.5))
+# fig, axes = plt.subplots(1, len(ood_ics), figsize=(16, 3.5))
 
-for ax, (name, ic) in zip(axes, ood_ics.items()):
-    im = ax.imshow(
-        ic[:, :, D // 2],
-        cmap="viridis",
-        vmin=0,
-        vmax=1
-    )
+# for ax, (name, ic) in zip(axes, ood_ics.items()):
+#     im = ax.imshow(
+#         ic[:, :, D // 2],
+#         cmap="viridis",
+#         vmin=0,
+#         vmax=1
+#     )
 
-    ax.set_title(name)
-    ax.axis("off")
+#     ax.set_title(name)
+#     ax.axis("off")
 
-fig.colorbar(im, ax=axes, shrink=0.75, label="Concentration")
+# fig.colorbar(im, ax=axes, shrink=0.75, label="Concentration")
 
-plt.show()
+# plt.show()
 
 
 # ============================================================
@@ -230,7 +316,7 @@ def predict_pinto_ood(ic, target_times):
 
 
 # ============================================================
-# OOD EVALUATION — PINTO VS NUMERICAL SOLVER, gremo cez vse razlicne IC-je in napovedujemo 
+# OOD EVALUATION — PINTO VS NUMERICAL SOLVER, gremo cez vse razlicne IC-je in napovedujemo
 # ============================================================
 
 ood_results = {}
@@ -245,7 +331,7 @@ for name, ic in ood_ics.items():
         times=times_ood,
         dt_sub=dt_sub,
         D=diffusion_coefficient,
-        bc_mode="nearest"
+        bc_mode="mirror"
     )
 
     # PINTO prediction
@@ -296,34 +382,37 @@ for name, data in ood_results.items():
         / np.linalg.norm(gt.reshape(len(times_ood), -1), axis=1)
     ) * 100
 
-    # Relative mass drift (%)
-    # Same discrete spatial weights for IC and predictions
-    initial_mass = np.sum(ic, dtype=np.float64)
+    # Mass conservation using 3D trapezoidal integration
+    mass_results = compute_mass_drift_over_time(
+        prediction=pred,
+        initial_condition=ic,
+        ground_truth=gt
+    )
 
-    predicted_mass = np.sum(pred, axis=(1, 2, 3), dtype=np.float64)
+    # Convert relative drift to percentages
+    mass_drift_pred = mass_results["predicted_drift"] * 100
+    mass_drift_gt = mass_results["gt_drift"] * 100
 
-    mass_drift_per_t = (
-        (predicted_mass - initial_mass) / initial_mass
-    ) * 100
 
     for j, t in enumerate(times_ood):
         metric_rows.append({
             "IC type": name,
-            "Time": t,
-            "MSE": mse_per_t[j],
-            "Relative L2 (%)": relative_l2_per_t[j],
-            "Mass drift (%)": mass_drift_per_t[j],
+            "Time": float(t),
+            "MSE": float(mse_per_t[j]),
+            "Relative L2 (%)": float(relative_l2_per_t[j]),
+            "PINTO mass drift (%)": float(mass_drift_pred[j]),
+            "Numerical mass drift (%)": float(mass_drift_gt[j]),
         })
 
 df_ood = pd.DataFrame(metric_rows)
 
-display(df_ood.round(5))
+print(df_ood.round(5).to_string(index=False))
 
 
 
 
 # ============================================================
-# COMPARE OOD PERFORMANCE, plottamo 
+# COMPARE OOD PERFORMANCE, plottamo
 # ============================================================
 
 fig, axes = plt.subplots(1, 2, figsize=(13, 4))
@@ -358,3 +447,9 @@ axes[1].legend(bbox_to_anchor=(1.05, 1), loc="upper left")
 
 plt.tight_layout()
 plt.show()
+
+plt.savefig(
+    results_dir / "ood_error_comparison.png",
+    dpi=300,
+    bbox_inches="tight"
+)

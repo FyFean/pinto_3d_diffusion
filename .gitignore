@@ -10,4 +10,6 @@ prediction_analysis/
 __pycache__/
 *.pyc
 .venv/
+.venv-*/
+results/
 *.npz

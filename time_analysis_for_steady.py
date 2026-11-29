@@ -40,9 +40,7 @@ from datasets import evaluate_gaussian_source_3d
 # CONFIGURATION
 # ============================================================
 
-BASE_DIR = Path(
-    "/Users/petrakuralt/Downloads/NEW_PINTO_GITHUB_CLEAN"
-)
+BASE_DIR = Path(__file__).resolve().parent
 
 RUN_DIR = (
     BASE_DIR

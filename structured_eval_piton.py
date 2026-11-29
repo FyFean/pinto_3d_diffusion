@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 # Use physical GPU 1 (the second NVIDIA GPU)!!!!!!!!!!!!!!
 
@@ -169,7 +170,7 @@ def compute_mass_drift_over_time(prediction, initial_condition, ground_truth):
 #########################################################################################
 
 
-model_path = "saved_models/32x32x32_dataset_t_do_06_60_timesteps_40_examples_no_casual_bc_w_bigger_01.keras"
+model_path = "saved_models/32x32x32_dataset_t_do_06_60_timesteps_40_examples_CASUAL_2.keras"
 dataset_path = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples.npz"
 split_path = "saved_dataset/32x32x32_dataset_t_do_06_60_timesteps_40_examples_splits.npz"
 
@@ -188,7 +189,7 @@ predictions_dir.mkdir(parents=True, exist_ok=True)
 
 T = 60
 H = W = D = 32
-query_chunk_size = 64 #128 
+query_chunk_size = 1024 #128
 
 train_set, val_set, test_set = load_pinto_dataset(dataset_path, split_path)
 model = tf.keras.models.load_model(
@@ -233,7 +234,7 @@ for idx in range(B):
 
     # loop through the volume in chunks of size query_chunk_size
     for start in range(0, Nq, query_chunk_size): # od 0 do Nq (torej 16*16*16*timesteps) s korakom query_chunk_size: 0, 4096, 8192
-        end = min(start + query_chunk_size, Nq) # izracuna konec, zacne se na start torej npr 0, konca na Nq, ker ni nujno da se ravno equally porazdelijo po veckratnikih 
+        end = min(start + query_chunk_size, Nq) # izracuna konec, zacne se na start torej npr 0, konca na Nq, ker ni nujno da se ravno equally porazdelijo po veckratnikih
 
         q_chunk = query_coords[:, start:end, :]   # (1, chunk, 4)
 
@@ -384,7 +385,6 @@ print("Testset MSE:", mse)
 #########################################################################################
 
 
-from pathlib import Path
 import csv
 
 # -------- Collect results from all test samples --------
@@ -525,5 +525,3 @@ print("\n========== RESULTS SAVED ==========")
 print("NumPy:", npz_path)
 print("Summary:", summary_path)
 print("Per timestep:", per_timestep_path)
-
-

@@ -286,6 +286,16 @@ def load_evaluation_model(path):
     with tempfile.TemporaryDirectory(prefix="pinto-evaluation-") as directory:
         legacy_path = Path(directory) / "model.h5"
         shutil.copyfile(path, legacy_path)
+        # Keras 2 understands the original HDF5 configuration, including
+        # MultiHeadAttention's saved input shapes. The conversion below is
+        # specifically for Keras 3 and removes shapes that Keras 2 requires.
+        keras_version = getattr(tf.keras, "__version__", None)
+        if keras_version is None or int(keras_version.split(".")[0]) < 3:
+            return tf.keras.models.load_model(
+                legacy_path,
+                custom_objects={"PINTO>FourierEmbedding": FourierEmbedding},
+                compile=False,
+            )
         with h5py.File(legacy_path, "r") as checkpoint:
             config = json.loads(checkpoint.attrs["model_config"])
             for layer in config["config"]["layers"]:
